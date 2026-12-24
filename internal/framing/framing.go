@@ -106,7 +106,7 @@ func (f *Framer) ReadMessage() ([]byte, error) {
 
 	// Parse length
 	length := binary.BigEndian.Uint32(lengthBuf)
-	if int(length) > f.maxFrameSize {
+	if uint64(length) > uint64(f.maxFrameSize) {
 		return nil, fmt.Errorf("frame size %d exceeds max frame size %d", length, f.maxFrameSize)
 	}
 
@@ -155,8 +155,11 @@ func (f *Framer) ReadFrame() (*Frame, error) {
 
 	// Parse header fields
 	length := binary.BigEndian.Uint32(headerBuf[0:4])
-	if int(length) > f.maxFrameSize+FrameHeaderSize {
+	if uint64(length) > uint64(f.maxFrameSize)+FrameHeaderSize {
 		return nil, fmt.Errorf("frame size %d exceeds max frame size %d", length, f.maxFrameSize)
+	}
+	if length < FrameHeaderSize {
+		return nil, fmt.Errorf("frame size %d is smaller than the frame header", length)
 	}
 
 	// Read payload
