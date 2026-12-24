@@ -50,7 +50,7 @@ tests/
 - GIL is bypassed via process isolation (not threads)
 - Load models/heavy libraries at worker startup (not per-request)
 - Avoid memory leaks: do not accumulate global state
-- orjson is the default codec; msgspec is optional
+- msgspec is the default codec; orjson is opt-in because of unfixed memory safety advisories
 - Currently v0.1.0. Maintain compatibility table with Go side v0.4.0
 
 ## Review Guidelines

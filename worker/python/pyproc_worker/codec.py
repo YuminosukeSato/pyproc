@@ -61,11 +61,16 @@ class JSONCodec(Codec):
 
 
 class OrjsonCodec(Codec):
-    """orjson-based JSON codec (faster)."""
+    """orjson-based JSON codec, used only when requested explicitly.
+
+    All orjson releases up to 3.13.0 are affected by unfixed memory safety
+    advisories (GHSA-x24x-6cph-g679, GHSA-8w9h-qcf8-jg86), so avoid it for
+    untrusted input.
+    """
 
     def __init__(self) -> None:
         if not HAS_ORJSON:
-            msg = "orjson is not installed"
+            msg = "orjson is not installed. Install with: uv add 'pyproc-worker[orjson]'"
             raise ImportError(msg)
 
     def encode(self, obj: Any) -> bytes:
@@ -126,18 +131,16 @@ def get_codec(codec_type: str = "auto") -> Codec:
 
     Args:
         codec_type: One of "auto", "json", "orjson", "msgspec", "msgpack"
-                   "auto" will choose the fastest available codec
+                   "auto" uses msgspec, or the standard library without it
 
     Returns:
         A Codec instance
 
     """
     if codec_type == "auto":
-        # Try to use the fastest available codec
+        # orjson is never picked implicitly, see OrjsonCodec
         if HAS_MSGSPEC:
             return MsgspecCodec()
-        if HAS_ORJSON:
-            return OrjsonCodec()
         return JSONCodec()
     if codec_type == "json":
         return JSONCodec()
@@ -151,5 +154,5 @@ def get_codec(codec_type: str = "auto") -> Codec:
     raise ValueError(msg)
 
 
-# Default codec - use orjson if available, fallback to stdlib
-default_codec = OrjsonCodec() if HAS_ORJSON else JSONCodec()
+# Default codec, same choice as "auto"
+default_codec = get_codec("auto")

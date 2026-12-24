@@ -284,7 +284,7 @@ def run_worker(socket_path: str | None = None, codec_type: str = "auto") -> None
         socket_path: Path to the Unix domain socket.
                     If not provided, uses environment variable PYPROC_SOCKET_PATH.
         codec_type: Type of codec to use ("auto", "json", "orjson", "msgspec", "msgpack")
-                   "auto" will choose the fastest available codec.
+                   "auto" uses msgspec, or the standard library without it.
 
     """
     if socket_path is None:

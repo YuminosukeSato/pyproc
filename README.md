@@ -143,7 +143,7 @@ For detailed threat model, security architecture, and best practices, see [SECUR
 | Component | Requirements |
 |-----------|-------------|
 | **Operating System** | Linux, macOS (Unix Domain Sockets required) |
-| **Go Version** | 1.22+ |
+| **Go Version** | 1.26+ |
 | **Python Version** | 3.9+ (3.12 recommended) |
 | **Deployment** | Same host/pod only |
 | **Container Runtime** | Docker, containerd, any OCI-compatible |
@@ -566,7 +566,7 @@ func robustCall(pool *pyproc.Pool) {
 
 #### Docker
 ```dockerfile
-FROM golang:1.21 AS builder
+FROM golang:1.26 AS builder
 WORKDIR /app
 COPY . .
 RUN go build -o myapp .

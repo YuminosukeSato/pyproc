@@ -183,7 +183,7 @@ That's it! No CGO, no microservices, no network complexity.
 | Component | Requirements |
 |-----------|-------------|
 | **Operating System** | Linux, macOS (Unix Domain Sockets required) |
-| **Go Version** | 1.22+ |
+| **Go Version** | 1.26+ |
 | **Python Version** | 3.9+ (3.12 recommended) |
 | **Architecture** | amd64, arm64 |
 

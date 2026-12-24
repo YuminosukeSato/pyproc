@@ -39,7 +39,7 @@ pyproc enables Go applications to call Python functions without CGO or microserv
 
 ### Prerequisites
 
-- **Go**: 1.24 or later
+- **Go**: 1.26 or later
 - **Python**: 3.9 or later (3.12 recommended)
 - **uv**: Python package manager (required, pip is not supported)
 - **Make**: For running common tasks

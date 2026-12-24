@@ -20,7 +20,7 @@ pyproc provides two Docker images for different deployment patterns.
 The main Dockerfile builds a multi-stage image containing both the Go binary and the Python runtime with pyproc-worker installed.
 
 ```dockerfile
-FROM golang:1.24-alpine AS builder
+FROM golang:1.26-alpine AS builder
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download
