@@ -15,13 +15,11 @@ run:
 
 test:
 	go test ./... -v
-	cd worker/python && python -m pytest tests/ -v
 
 clean:
 	rm -rf bin/
 	find . -name "*.pyc" -delete
 	find . -name "__pycache__" -delete
-	rm -f /tmp/{{.ProjectName}}.sock*
 
 install-deps:
 	go mod download
@@ -34,15 +32,6 @@ fmt:
 lint:
 	golangci-lint run
 	cd worker/python && ruff check .
-
-docker-build:
-	docker-compose build
-
-docker-up:
-	docker-compose up
-
-docker-down:
-	docker-compose down
 
 benchmark:
 	go test -bench=. -benchmem ./...

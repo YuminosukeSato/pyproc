@@ -5,18 +5,18 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/signal"
-	"syscall"
+	"path/filepath"
 	"time"
 
 	"github.com/YuminosukeSato/pyproc/pkg/pyproc"
 )
 
-// Request and response types
+// PredictRequest is the input of the Python "predict" function.
 type PredictRequest struct {
 	Text string `json:"text"`
 }
 
+// PredictResponse is the output of the Python "predict" function.
 type PredictResponse struct {
 	Score      float64 `json:"score"`
 	Confidence float64 `json:"confidence"`
@@ -24,59 +24,52 @@ type PredictResponse struct {
 }
 
 func main() {
-	// Create pool options
-	opts := pyproc.PoolOptions{
-		NumWorkers:    2,
-		PythonPath:    "python3",
-		WorkerScript:  "worker/python/worker.py",
-		SocketPrefix:  "/tmp/{{.ProjectName}}",
-		StartupTimeout: 10 * time.Second,
-		CallTimeout:   5 * time.Second,
+	if err := run(context.Background()); err != nil {
+		log.Fatal(err)
 	}
+}
 
-	// Create logger
-	logger := pyproc.NewLogger(pyproc.LogLevelInfo)
-
-	// Create pool
-	pool, err := pyproc.NewPool(opts, logger)
+func run(ctx context.Context) error {
+	// Keep the worker sockets in a directory only this user can access
+	socketDir, err := os.MkdirTemp("", "{{.ProjectName}}-")
 	if err != nil {
-		log.Fatalf("Failed to create pool: %v", err)
+		return fmt.Errorf("failed to create socket directory: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(socketDir) }()
+
+	pool, err := pyproc.NewPool(pyproc.PoolOptions{
+		Config: pyproc.PoolConfig{
+			Workers:     2,
+			MaxInFlight: 10,
+		},
+		WorkerConfig: pyproc.WorkerConfig{
+			SocketPath:   filepath.Join(socketDir, "worker.sock"),
+			PythonExec:   "python3",
+			WorkerScript: "worker/python/worker.py",
+			StartTimeout: 10 * time.Second,
+		},
+	}, nil)
+	if err != nil {
+		return fmt.Errorf("failed to create pool: %w", err)
 	}
 
-	// Start the pool
-	ctx := context.Background()
 	if err := pool.Start(ctx); err != nil {
-		log.Fatalf("Failed to start pool: %v", err)
+		return fmt.Errorf("failed to start pool: %w", err)
 	}
-	defer pool.Stop()
+	defer func() { _ = pool.Shutdown(context.Background()) }()
 
-	// Handle graceful shutdown
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	
-	go func() {
-		<-sigChan
-		fmt.Println("\nShutting down...")
-		pool.Stop()
-		os.Exit(0)
-	}()
+	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 
-	// Example: Make a prediction
-	req := PredictRequest{
-		Text: "This is a sample text for prediction",
-	}
-	
+	req := PredictRequest{Text: "This is a sample text for prediction"}
 	var resp PredictResponse
-	if err := pool.Call(ctx, "predict", req, &resp); err != nil {
-		log.Printf("Prediction failed: %v", err)
-	} else {
-		fmt.Printf("Prediction result:\n")
-		fmt.Printf("  Score: %.2f\n", resp.Score)
-		fmt.Printf("  Confidence: %.2f%%\n", resp.Confidence*100)
-		fmt.Printf("  Label: %s\n", resp.Label)
+	if err := pool.Call(callCtx, "predict", req, &resp); err != nil {
+		return fmt.Errorf("prediction failed: %w", err)
 	}
 
-	// Keep the program running
-	fmt.Println("\nPress Ctrl+C to exit...")
-	select {}
+	fmt.Printf("Prediction result:\n")
+	fmt.Printf("  Score: %.2f\n", resp.Score)
+	fmt.Printf("  Confidence: %.2f%%\n", resp.Confidence*100)
+	fmt.Printf("  Label: %s\n", resp.Label)
+	return nil
 }

@@ -62,10 +62,8 @@ make build
 
 ## Configuration
 
-The application can be configured using environment variables:
+The Python worker reads these environment variables:
 
-- `PYPROC_NUM_WORKERS`: Number of Python worker processes (default: 2)
-- `PYPROC_SOCKET_PREFIX`: Unix socket path prefix (default: /tmp/{{.ProjectName}})
 - `PYPROC_CODEC_TYPE`: Codec type to use (auto, json, msgspec)
 - `PYPROC_TRACING_ENABLED`: Enable OpenTelemetry tracing (true/false)
 

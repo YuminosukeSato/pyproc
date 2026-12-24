@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/YuminosukeSato/pyproc/pkg/pyproc"
@@ -90,46 +92,51 @@ func (c *{{.Name}}Client) BatchProcess(ctx context.Context, items []interface{})
 	return results, nil
 }
 
-// Example usage
-func example() {
-	// Create pool options
-	opts := pyproc.PoolOptions{
-		NumWorkers:    4,
-		PythonPath:    "python3",
-		WorkerScript:  "worker/python/{{.Name}}_worker.py",
-		SocketPrefix:  "/tmp/{{.Name}}",
-		StartupTimeout: 10 * time.Second,
-		CallTimeout:   5 * time.Second,
+func main() {
+	if err := run(context.Background()); err != nil {
+		log.Fatal(err)
 	}
-	
-	// Create and start pool
-	logger := pyproc.NewLogger(pyproc.LogLevelInfo)
-	pool, err := pyproc.NewPool(opts, logger)
+}
+
+func run(ctx context.Context) error {
+	// Keep the worker sockets in a directory only this user can access
+	socketDir, err := os.MkdirTemp("", "{{.Name}}-")
 	if err != nil {
-		log.Fatalf("Failed to create pool: %v", err)
+		return fmt.Errorf("failed to create socket directory: %w", err)
 	}
-	
-	ctx := context.Background()
+	defer func() { _ = os.RemoveAll(socketDir) }()
+
+	pool, err := pyproc.NewPool(pyproc.PoolOptions{
+		Config: pyproc.PoolConfig{
+			Workers:     2,
+			MaxInFlight: 10,
+		},
+		WorkerConfig: pyproc.WorkerConfig{
+			SocketPath:   filepath.Join(socketDir, "worker.sock"),
+			PythonExec:   "python3",
+			WorkerScript: "{{.Name}}_worker.py",
+			StartTimeout: 10 * time.Second,
+		},
+	}, nil)
+	if err != nil {
+		return fmt.Errorf("failed to create pool: %w", err)
+	}
+
 	if err := pool.Start(ctx); err != nil {
-		log.Fatalf("Failed to start pool: %v", err)
+		return fmt.Errorf("failed to start pool: %w", err)
 	}
-	defer pool.Stop()
-	
-	// Create typed client
+	defer func() { _ = pool.Shutdown(context.Background()) }()
+
 	client := New{{.Name}}Client(pool)
-	
-	// Make a request
-	req := ProcessRequest{
+	resp, err := client.Process(ctx, ProcessRequest{
 		Data: map[string]interface{}{
 			"input": "sample data",
 			"type":  "text",
 		},
-	}
-	
-	resp, err := client.Process(ctx, req)
+	})
 	if err != nil {
-		log.Printf("Process failed: %v", err)
-	} else {
-		fmt.Printf("Result: %+v\n", resp)
+		return err
 	}
+	fmt.Printf("Result: %+v\n", resp)
+	return nil
 }

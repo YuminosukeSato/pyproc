@@ -8,10 +8,8 @@ import os
 import logging
 from typing import Dict, Any, List, Optional
 
-# Add pyproc_worker to path (adjust as needed for your project structure)
-# sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'path/to/pyproc_worker'))
-
-from pyproc_worker import expose, run_worker, trace_method
+from pyproc_worker import expose, run_worker
+from pyproc_worker.tracing import trace_method
 
 # Configure logging
 logging.basicConfig(
