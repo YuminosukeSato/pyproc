@@ -55,4 +55,4 @@ docs/security.md, internal/protocol/, .claude/rules/security.md の変更時は�
 ## 注意
 
 - 日本語で対応する
-- Go v0.4.0 と worker 0.1.0 のバージョン乖離を意識する
+- Go v0.8.0 と worker 0.2.0 のバージョン乖離を意識する

@@ -38,3 +38,34 @@ jobs:
             sbom-python.cdx.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  pypi:
+    name: Publish pyproc-worker to PyPI
+    runs-on: ubuntu-latest
+    needs: release
+    if: "!contains(github.ref, '-')"
+    permissions:
+      contents: read
+      id-token: write # trusted publishing, no API token is stored
+    environment:
+      name: pypi
+      url: https://pypi.org/project/pyproc-worker/
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup uv and Python
+        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4.2.0
+
+      - name: Build package
+        working-directory: worker/python
+        run: uv build --out-dir dist
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: worker/python/dist/
+          # Go and Python versions differ, so a tag may not include a new worker
+          skip-existing: true

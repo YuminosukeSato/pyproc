@@ -51,7 +51,7 @@ tests/
 - Load models/heavy libraries at worker startup (not per-request)
 - Avoid memory leaks: do not accumulate global state
 - msgspec is the default codec; orjson is opt-in because of unfixed memory safety advisories
-- Currently v0.1.0. Maintain compatibility table with Go side v0.4.0
+- Currently v0.2.0. Maintain compatibility table with Go side v0.8.0
 
 ## Review Guidelines
 

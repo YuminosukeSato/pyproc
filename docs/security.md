@@ -71,6 +71,12 @@ su -s /bin/bash pyproc -c "python worker.py"
 
 ### 2. Socket Permission Management
 
+Put worker sockets in a directory that only your service can write to, such as
+`/run/<service>` or a directory from `os.MkdirTemp`. In a shared directory like
+`/tmp`, other local users can create files at the path you are about to use.
+pyproc verifies that the process behind a socket is its own worker and refuses
+to start otherwise, but another user can still block the startup that way.
+
 ```go
 // Restrictive socket permissions
 cfg := pyproc.SocketConfig{
@@ -314,8 +320,10 @@ def safe_path(base, user_path):
     path = os.path.join(base, user_path)
     real_path = os.path.realpath(path)
     
-    # Ensure it's within base directory
-    if not real_path.startswith(os.path.realpath(base)):
+    # Ensure it's within base directory. A plain startswith() would also
+    # accept siblings such as "/data-private" for the base "/data".
+    real_base = os.path.realpath(base)
+    if os.path.commonpath([real_base, real_path]) != real_base:
         raise ValueError("Invalid path")
     
     return real_path
@@ -367,7 +375,7 @@ Stay informed about security updates:
 If you discover a security vulnerability:
 
 1. Do NOT open a public issue
-2. Email security details to: security@example.com
+2. Report via [GitHub Security Advisories](https://github.com/YuminosukeSato/pyproc/security/advisories/new)
 3. Include:
    - Description of the vulnerability
    - Steps to reproduce
