@@ -15,7 +15,7 @@ Before diving into specific issues, verify these basics:
 - [ ] **Python dependencies installed**: `pip list | grep pyproc-worker`
 - [ ] **Socket path exists and writable**: `ls -la /tmp/pyproc.sock`
 - [ ] **Worker script has no syntax errors**: `python3 worker.py`
-- [ ] **Go version is 1.22+**: `go version`
+- [ ] **Go version is 1.26+**: `go version`
 - [ ] **Python version is 3.9+**: `python3 --version`
 - [ ] **No firewall/SELinux blocking**: Check system logs
 

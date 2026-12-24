@@ -12,7 +12,7 @@ Comprehensive installation guide for pyproc in various environments.
 
 | Requirement | Minimum Version | Recommended |
 |-------------|----------------|-------------|
-| **Go** | 1.22 | Latest stable |
+| **Go** | 1.26 | Latest stable |
 | **Python** | 3.9 | 3.12 |
 | **OS** | Linux/macOS | Linux (production) |
 
@@ -131,7 +131,7 @@ Create `Dockerfile`:
 
 ```dockerfile
 # Multi-stage build
-FROM golang:1.22-alpine AS go-builder
+FROM golang:1.26-alpine AS go-builder
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download

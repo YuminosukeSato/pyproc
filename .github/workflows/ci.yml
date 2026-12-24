@@ -127,6 +127,25 @@ jobs:
         if: matrix.task == 'build'
         run: go build ./examples/basic
 
+  govulncheck:
+    name: Known vulnerabilities (Go)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          # Report on dependencies, not on old patch releases of Go itself
+          go-version: stable
+          cache: true
+
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
   coverage-report:
     name: Update coverage report
     # The only job that writes to the repository (its wiki), and never for a PR

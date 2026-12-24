@@ -12,12 +12,10 @@ A list of runtimes, operating systems, and container configurations officially s
 
 | Version | Status | Notes |
 |---------|--------|-------|
-| 1.24 | Current (minimum) | go.mod minimum: 1.24.4 |
-| 1.23 | Planned (v1.0) | CI matrix target for v1.0 |
-| 1.22 | Planned (v1.0) | CI matrix target for v1.0 |
-| 1.21 and earlier | Unsupported | Requires generics and other features |
+| 1.26 | Current (minimum) | go.mod minimum: 1.26.0 |
+| 1.25 and earlier | Unsupported | No longer receives security updates |
 
-Go 1.24 is the current minimum version specified in go.mod. Go 1.22 and 1.23 support is planned for v1.0 when the multi-version CI matrix is established.
+Go 1.26 is the current minimum version specified in go.mod. The security fixes in `golang.org/x/net` require it, and older Go releases no longer receive security updates.
 
 ## Python
 
@@ -66,7 +64,7 @@ The following combinations are validated in CI.
 ### Go
 
 - OS: ubuntu-latest
-- Go: Version specified in go.mod (1.24.4)
+- Go: Version specified in go.mod (1.26.0)
 - Tasks: test, lint, build
 
 ### Python
@@ -81,4 +79,4 @@ The following combinations are validated in CI.
 - Runs in Go + Python (uv) environment
 - Gates on p50 < 100us, p99 < 500us
 
-Multi-version CI matrix (Go 1.22/1.23/1.24, Python 3.9-3.12) will be set up before v1.0.
+Multi-version CI matrix (supported Go releases, Python 3.9-3.12) will be set up before v1.0.

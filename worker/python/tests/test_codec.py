@@ -2,6 +2,7 @@
 
 import pytest
 
+import pyproc_worker.codec as codec_module
 from pyproc_worker.codec import (
     HAS_MSGSPEC,
     HAS_ORJSON,
@@ -46,13 +47,17 @@ def test_get_codec_auto() -> None:
     """Test automatic codec selection."""
     codec = get_codec("auto")
 
-    # Should prefer orjson or msgspec if available
     if HAS_MSGSPEC:
         assert codec.name == "msgspec"
-    elif HAS_ORJSON:
-        assert codec.name == "json-orjson"
     else:
         assert codec.name == "json-stdlib"
+
+
+def test_auto_never_selects_orjson(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Orjson has unfixed memory safety advisories and must stay opt-in."""
+    monkeypatch.setattr(codec_module, "HAS_MSGSPEC", False)
+    monkeypatch.setattr(codec_module, "HAS_ORJSON", True)
+    assert get_codec("auto").name == "json-stdlib"
 
 
 def test_get_codec_json() -> None:

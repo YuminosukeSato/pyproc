@@ -102,7 +102,7 @@ Before you begin, ensure you have:
 
 | Requirement | Version | Check Command |
 |-------------|---------|---------------|
-| **Go** | 1.22+ | `go version` |
+| **Go** | 1.26+ | `go version` |
 | **Python** | 3.9+ (3.12 recommended) | `python3 --version` |
 | **Operating System** | Linux or macOS | Unix Domain Sockets required |
 

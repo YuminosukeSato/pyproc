@@ -12,7 +12,7 @@ Get pyproc running in **5 minutes** with this step-by-step guide.
 
 Before you begin, ensure you have:
 
-- **Go 1.22+** installed
+- **Go 1.26+** installed
 - **Python 3.9+** installed (Python 3.12 recommended)
 - **Unix-based OS** (Linux or macOS)
 
