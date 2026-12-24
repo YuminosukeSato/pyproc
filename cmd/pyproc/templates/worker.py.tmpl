@@ -3,12 +3,7 @@
 {{.ProjectName}} Python Worker
 """
 
-import sys
-import os
 import random
-
-# Add pyproc_worker to path (adjust path as needed)
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../../'))
 
 from pyproc_worker import expose, run_worker
 

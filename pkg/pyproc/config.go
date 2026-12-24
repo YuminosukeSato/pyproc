@@ -4,6 +4,8 @@ package pyproc
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/viper"
@@ -90,9 +92,13 @@ func LoadConfig(configPath string) (*Config, error) {
 		v.AddConfigPath("/etc/pyproc")
 	}
 
-	// Read environment variables
+	// Read environment variables, e.g. PYPROC_POOL_WORKERS for pool.workers
 	v.SetEnvPrefix("PYPROC")
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AutomaticEnv()
+	// Documented short names that do not follow the key
+	_ = v.BindEnv("logging.level", "PYPROC_LOGGING_LEVEL", "PYPROC_LOG_LEVEL")
+	_ = v.BindEnv("python.executable", "PYPROC_PYTHON_EXECUTABLE", "PYPROC_PYTHON_EXEC")
 
 	// Read config file
 	if err := v.ReadInConfig(); err != nil {
@@ -102,21 +108,45 @@ func LoadConfig(configPath string) (*Config, error) {
 		}
 	}
 
+	if err := normalizeDurations(v); err != nil {
+		return nil, err
+	}
+
 	// Unmarshal config
 	var cfg Config
 	if err := v.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal config: %w", err)
 	}
 
-	// Convert duration fields (viper reads them as seconds)
-	cfg.Pool.StartTimeout *= time.Second
-	cfg.Pool.HealthInterval *= time.Second
-	cfg.Pool.Restart.InitialBackoff *= time.Millisecond
-	cfg.Pool.Restart.MaxBackoff *= time.Millisecond
-	cfg.Protocol.RequestTimeout *= time.Second
-	cfg.Protocol.ConnectionTimeout *= time.Second
-
 	return &cfg, nil
+}
+
+// durationUnits lists the duration settings and the unit of a bare number.
+var durationUnits = map[string]time.Duration{
+	"pool.start_timeout":           time.Second,
+	"pool.health_interval":         time.Second,
+	"pool.restart.initial_backoff": time.Millisecond,
+	"pool.restart.max_backoff":     time.Millisecond,
+	"protocol.request_timeout":     time.Second,
+	"protocol.connection_timeout":  time.Second,
+}
+
+// normalizeDurations accepts bare numbers, which environment variables deliver
+// as strings, as well as Go durations such as "1m30s".
+func normalizeDurations(v *viper.Viper) error {
+	for key, unit := range durationUnits {
+		raw := v.GetString(key)
+		if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			v.Set(key, time.Duration(n)*unit)
+			continue
+		}
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			return fmt.Errorf("invalid duration for %s: %w", key, err)
+		}
+		v.Set(key, d)
+	}
+	return nil
 }
 
 func setDefaults(v *viper.Viper) {

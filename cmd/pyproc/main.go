@@ -2,8 +2,10 @@
 package main
 
 import (
+	"bytes"
 	"embed"
 	"fmt"
+	"go/format"
 	"os"
 	"path/filepath"
 	"text/template"
@@ -14,12 +16,16 @@ import (
 //go:embed templates/*
 var templates embed.FS
 
+// version is the pyproc release this CLI belongs to. Generated projects
+// require it, so bump it together with the release tag.
+const version = "0.8.0"
+
 var rootCmd = &cobra.Command{
 	Use:   "pyproc",
 	Short: "PyProc - Call Python from Go without CGO",
 	Long: `PyProc is a high-performance IPC library for Go and Python integration.
 It uses Unix domain sockets for fast, secure communication between Go and Python processes.`,
-	Version: "0.1.0",
+	Version: version,
 }
 
 var initCmd = &cobra.Command{
@@ -43,8 +49,6 @@ func init() {
 	rootCmd.AddCommand(scaffoldCmd)
 
 	initCmd.Flags().String("go-module", "", "Go module name (e.g., github.com/user/project)")
-	initCmd.Flags().Bool("with-docker", false, "Include Docker Compose configuration")
-	initCmd.Flags().Bool("with-k8s", false, "Include Kubernetes manifests")
 
 	scaffoldCmd.Flags().String("name", "worker", "Name of the worker")
 	scaffoldCmd.Flags().String("output", ".", "Output directory")
@@ -64,11 +68,9 @@ func runInit(cmd *cobra.Command, args []string) error {
 	}
 
 	goModule, _ := cmd.Flags().GetString("go-module")
-	withDocker, _ := cmd.Flags().GetBool("with-docker")
-	withK8s, _ := cmd.Flags().GetBool("with-k8s")
 
 	if goModule == "" {
-		goModule = fmt.Sprintf("github.com/example/%s", projectName)
+		goModule = fmt.Sprintf("github.com/example/%s", filepath.Base(projectName))
 	}
 
 	// Create project directory
@@ -93,9 +95,11 @@ func runInit(cmd *cobra.Command, args []string) error {
 	data := struct {
 		ProjectName string
 		GoModule    string
+		Version     string
 	}{
-		ProjectName: projectName,
+		ProjectName: filepath.Base(projectName),
 		GoModule:    goModule,
+		Version:     version,
 	}
 
 	// Generate files from templates
@@ -106,21 +110,6 @@ func runInit(cmd *cobra.Command, args []string) error {
 		"templates/requirements.txt.tmpl": filepath.Join(projectName, "worker", "python", "requirements.txt"),
 		"templates/README.md.tmpl":        filepath.Join(projectName, "README.md"),
 		"templates/Makefile.tmpl":         filepath.Join(projectName, "Makefile"),
-	}
-
-	if withDocker {
-		files["templates/docker-compose.yml.tmpl"] = filepath.Join(projectName, "docker-compose.yml")
-		files["templates/Dockerfile.go.tmpl"] = filepath.Join(projectName, "Dockerfile.go")
-		files["templates/Dockerfile.python.tmpl"] = filepath.Join(projectName, "Dockerfile.python")
-	}
-
-	if withK8s {
-		k8sDir := filepath.Join(projectName, "k8s")
-		if err := os.MkdirAll(k8sDir, 0755); err != nil {
-			return fmt.Errorf("failed to create k8s directory: %w", err)
-		}
-		files["templates/k8s-deployment.yaml.tmpl"] = filepath.Join(k8sDir, "deployment.yaml")
-		files["templates/k8s-service.yaml.tmpl"] = filepath.Join(k8sDir, "service.yaml")
 	}
 
 	for tmplPath, outPath := range files {
@@ -177,16 +166,20 @@ func generateFromTemplate(tmplPath, outPath string, data interface{}) error {
 		return fmt.Errorf("failed to parse template: %w", err)
 	}
 
-	// Create output file
-	outFile, err := os.Create(outPath)
-	if err != nil {
-		return fmt.Errorf("failed to create output file: %w", err)
-	}
-	defer func() { _ = outFile.Close() }()
-
 	// Execute template
-	if err := tmpl.Execute(outFile, data); err != nil {
+	var out bytes.Buffer
+	if err := tmpl.Execute(&out, data); err != nil {
 		return fmt.Errorf("failed to execute template: %w", err)
+	}
+	content := out.Bytes()
+	if filepath.Ext(outPath) == ".go" {
+		if content, err = format.Source(content); err != nil {
+			return fmt.Errorf("failed to format generated code: %w", err)
+		}
+	}
+
+	if err := os.WriteFile(outPath, content, 0644); err != nil {
+		return fmt.Errorf("failed to write output file: %w", err)
 	}
 
 	fmt.Printf("Generated: %s\n", outPath)
