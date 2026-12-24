@@ -83,6 +83,18 @@ type activeRequest struct {
 	done       chan struct{}
 }
 
+// finish marks the request as completed and reports whether it won against
+// cancellation. When it returns false the connection has been closed and must
+// not be reused.
+func (r *activeRequest) finish() bool {
+	won := false
+	r.cancelOnce.Do(func() { won = true })
+	return won
+}
+
+// cancelWriteTimeout bounds the best-effort cancellation message.
+const cancelWriteTimeout = 100 * time.Millisecond
+
 // poolWorker wraps a Worker with connection pooling
 type poolWorker struct {
 	worker       workerHandle
@@ -383,6 +395,10 @@ func (p *Pool) Call(ctx context.Context, method string, input interface{}, outpu
 
 	// Clean up active request and return connection on exit
 	defer func() {
+		// A cancellation that already started owns the connection
+		if !activeReq.finish() {
+			connClosed = true
+		}
 		close(activeReq.done)
 		p.activeRequestsMu.Lock()
 		delete(p.activeRequests, reqID)
@@ -433,6 +449,9 @@ func (p *Pool) Call(ctx context.Context, method string, input interface{}, outpu
 	if err := framer.WriteMessage(reqData); err != nil {
 		connClosed = true
 		_ = conn.Close() // Connection is bad, don't return to pool
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
 		if span != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, "failed to send request")
@@ -722,6 +741,8 @@ func (p *Pool) sendCancellation(req *activeRequest) {
 
 	// Send cancellation message using the same connection
 	// This is best-effort, if it fails we still close the connection
+	// The deadline also unblocks a request write stuck on a worker that stopped reading
+	_ = req.conn.SetWriteDeadline(time.Now().Add(cancelWriteTimeout))
 	framer := framing.NewFramer(req.conn)
 	if err := framer.WriteMessage(data); err != nil {
 		p.logger.Debug("failed to send cancellation message, will rely on connection close", "error", err)

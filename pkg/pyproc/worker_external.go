@@ -2,9 +2,11 @@ package pyproc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -125,11 +127,13 @@ func (w *ExternalWorker) Stop() error {
 	return nil
 }
 
-// IsHealthy returns true if the external worker's socket is connectable.
+// IsHealthy returns true if a process is listening on the external worker's
+// socket. A worker that serves one connection at a time leaves probes waiting in
+// its listen backlog; a full backlog (EAGAIN) means it is busy, not gone.
 func (w *ExternalWorker) IsHealthy(_ context.Context) bool {
 	conn, err := net.DialTimeout("unix", w.socketPath, w.connectTimeout)
 	if err != nil {
-		return false
+		return errors.Is(err, syscall.EAGAIN)
 	}
 	_ = conn.Close()
 	return true
