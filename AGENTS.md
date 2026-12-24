@@ -38,7 +38,7 @@ v1.0 "Done" means not adding features, but "meeting the conditions for enterpris
 - Go: tags `vX.Y.Z` (Go Modules convention)
 - Python: PEP 440 compliant `X.Y.Z`
 
-Current version gap: Go v0.4.0 / pyproc-worker 0.1.0
+Current version gap: Go v0.8.0 / pyproc-worker 0.2.0
 
 ## Non-Goals
 

@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-24
+
+Released together with pyproc-worker 0.2.0. Update both sides.
+
+### Upgrade notes
+
+- Go 1.26 or later is required, because the fixed `golang.org/x/net` needs it.
+- `pyproc-worker` depends on `msgspec` instead of `orjson`. If you set the codec to `orjson`, install `pyproc-worker[orjson]`.
+- `PYPROC_*` environment variables now take effect in `LoadConfig`. Check the values your deployments already set.
+- A worker does not start if something other than a socket exists at its socket path, or if a stale socket there cannot be removed.
+- `SecureListener.Accept` and `HMACListener.Accept` skip rejected clients instead of returning an error.
+- `pyproc init` no longer has `--with-docker` and `--with-k8s`. Their templates never existed, so both flags always failed.
+
+### Security
+
+- Verify that the process behind a worker socket is the worker that pyproc started, at startup and on every new connection
+- Reject symlinked or foreign socket directories, and never delete anything that is not a socket
+- Enforce the 10 MiB frame limit in the Python worker, and reject truncated frames
+- Create worker sockets without access for other users, whatever the umask
+- Fix a panic on frames whose length is smaller than their header
+- Keep a client that does not complete the HMAC handshake from blocking other clients
+- Upgrade Go modules with 13 known vulnerabilities that pyproc could reach, and check for new ones in CI
+- Stop using `orjson` by default, because its releases up to 3.13.0 have unfixed memory safety advisories
+- Run CI with read-only tokens and actions pinned to commits
+
+### Added
+- Durations in the configuration accept Go syntax such as `1m30s`
+
+### Changed
+- The Python worker answers a response above 10 MiB with an error instead of losing the connection
+
+### Fixed
+- Cancelling the context of a finished call could break the next call
+- `Pool.Call` could block past its deadline when a worker stopped reading
+- Busy external workers were marked unhealthy after a few health checks
+- Worker startup kept waiting after the worker process had already exited
+- `PYPROC_*` environment variables were ignored
+- `pyproc init` and `pyproc scaffold` generated code that did not compile
+
+## [0.7.0] - 2026-02-06
+
 ### Added
 - `PoolConfig.MaxInFlightPerWorker` to cap in-flight requests per worker (default: 1)
 

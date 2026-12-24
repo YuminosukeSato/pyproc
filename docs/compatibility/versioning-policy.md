@@ -65,8 +65,8 @@ Current versions:
 
 | Component | Version | Notes |
 |-----------|---------|-------|
-| Go (pyproc) | v0.4.0 | Development is ahead |
-| Python (pyproc-worker) | v0.1.0 | Will align with Go once stable |
+| Go (pyproc) | v0.8.0 | Development is ahead |
+| Python (pyproc-worker) | v0.2.0 | Will align with Go once stable |
 
 Go development proceeds ahead of the Python worker. The Python worker version will be aligned once the API stabilizes.
 At v1.0.0, the major versions of Go and Python will be synchronized.

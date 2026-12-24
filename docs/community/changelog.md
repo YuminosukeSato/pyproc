@@ -16,6 +16,11 @@ See [GitHub Releases](https://github.com/YuminosukeSato/pyproc/releases) for the
 
 ## Version History
 
+### v0.8.0
+
+Security release, together with pyproc-worker 0.2.0. Requires Go 1.26. See the
+[changelog](https://github.com/YuminosukeSato/pyproc/blob/main/CHANGELOG.md) for the upgrade notes.
+
 ### [v0.3.0](https://github.com/YuminosukeSato/pyproc/releases/tag/v0.3.0)
 
 **Added**:

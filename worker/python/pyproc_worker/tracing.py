@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from contextlib import contextmanager
+from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -22,6 +23,19 @@ try:
 except ImportError:
     HAS_OTEL = False
     logger.debug("OpenTelemetry not installed, tracing disabled")
+
+
+def _package_version() -> str:
+    """Return the installed pyproc-worker version.
+
+    Returns:
+        The version, or "unknown" when running from a plain source tree.
+
+    """
+    try:
+        return version("pyproc-worker")
+    except PackageNotFoundError:
+        return "unknown"
 
 
 class TracingManager:
@@ -48,7 +62,7 @@ class TracingManager:
         resource = Resource.create(
             {
                 "service.name": self.service_name,
-                "service.version": "0.1.0",
+                "service.version": _package_version(),
                 "process.pid": os.getpid(),
             },
         )
