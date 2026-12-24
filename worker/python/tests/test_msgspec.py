@@ -2,7 +2,7 @@
 
 import pytest
 
-from pyproc_worker.codec import HAS_MSGSPEC, MsgpackCodec, MsgspecCodec, get_codec
+from pyproc_worker.codec import HAS_MSGSPEC, Codec, MsgpackCodec, MsgspecCodec, get_codec
 
 
 def test_msgspec_json_codec() -> None:
@@ -97,21 +97,19 @@ def test_msgspec_performance() -> None:
         f"key_{i}": {"value": i, "squared": i**2, "text": f"item_{i}"} for i in range(1000)
     }
 
-    # Test stdlib JSON
-    json_codec = get_codec("json")
-    start = time.perf_counter()
-    for _ in range(10):
-        encoded = json_codec.encode(large_data)
-        _ = json_codec.decode(encoded)
-    json_time = time.perf_counter() - start
+    def round_trips(codec: Codec) -> float:
+        start = time.perf_counter()
+        for _ in range(10):
+            codec.decode(codec.encode(large_data))
+        return time.perf_counter() - start
 
-    # Test msgspec
+    # A single sample is dominated by garbage collection and scheduling noise on
+    # shared runners, so compare the best of several alternating rounds.
+    json_codec = get_codec("json")
     msgspec_codec = get_codec("msgspec")
-    start = time.perf_counter()
-    for _ in range(10):
-        encoded = msgspec_codec.encode(large_data)
-        _ = msgspec_codec.decode(encoded)
-    msgspec_time = time.perf_counter() - start
+    samples = [(round_trips(json_codec), round_trips(msgspec_codec)) for _ in range(7)]
+    json_time = min(sample[0] for sample in samples)
+    msgspec_time = min(sample[1] for sample in samples)
 
     # msgspec should be faster
     # Allow some margin for CI environments

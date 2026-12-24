@@ -145,13 +145,19 @@ func TestNoOp_ZeroOverhead(t *testing.T) {
 	ctx := context.Background()
 
 	// Create many spans - should be no-op
+	// Use the best of several rounds, a single one also measures scheduling noise
 	const iterations = 10000
-	start := time.Now()
-	for i := 0; i < iterations; i++ {
-		_, span := tracer.Start(ctx, "no-op-span")
-		span.End()
+	var elapsed time.Duration
+	for round := 0; round < 5; round++ {
+		start := time.Now()
+		for i := 0; i < iterations; i++ {
+			_, span := tracer.Start(ctx, "no-op-span")
+			span.End()
+		}
+		if d := time.Since(start); round == 0 || d < elapsed {
+			elapsed = d
+		}
 	}
-	elapsed := time.Since(start)
 
 	// No-op operations should complete very quickly
 	// 10k operations should take < 10ms (1µs per operation)
