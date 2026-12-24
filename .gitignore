@@ -64,3 +64,9 @@ coverage.txt
 .gocache/
 .gomodcache/
 /openspec/*
+
+# Build output
+/bin/
+
+# Serena cache (pickle files)
+.serena/cache/
