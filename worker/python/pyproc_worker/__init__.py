@@ -47,22 +47,48 @@ def expose(func: _ExposedFunc) -> _ExposedFunc:
     return func
 
 
+# Must match framing.DefaultMaxFrameSize on the Go side.
+MAX_FRAME_SIZE = 10 * 1024 * 1024
+
+# Upper bound for a single recv(), which allocates its buffer up front.
+_RECV_CHUNK_SIZE = 256 * 1024
+
+
 class FramedConnection:
     """Handles framed message communication over a socket."""
 
-    def __init__(self, conn: socket.socket, codec: Codec | None = None) -> None:
+    def __init__(
+        self,
+        conn: socket.socket,
+        codec: Codec | None = None,
+        max_frame_size: int = MAX_FRAME_SIZE,
+    ) -> None:
         self.conn = conn
         self.codec = codec or get_codec("auto")
+        self.max_frame_size = max_frame_size
 
     def read_message(self) -> bytes | None:
-        """Read a framed message from the socket."""
+        """Read a framed message from the socket.
+
+        Returns:
+            The message body, or None if the peer closed the connection
+            between messages.
+
+        Raises:
+            ValueError: If the announced length exceeds the frame size limit.
+            RuntimeError: If the connection is closed in the middle of a frame.
+
+        """
         # Read 4-byte length header
         length_bytes = self._read_exact(4)
-        if not length_bytes:
+        if length_bytes is None:
             return None
 
         # Parse length (big-endian)
         length = struct.unpack(">I", length_bytes)[0]
+        if length > self.max_frame_size:
+            msg = f"Frame size {length} exceeds max frame size {self.max_frame_size}"
+            raise ValueError(msg)
 
         # Read message body
         message = self._read_exact(length)
@@ -73,23 +99,87 @@ class FramedConnection:
         return message
 
     def write_message(self, data: bytes) -> None:
-        """Write a framed message to the socket."""
+        """Write a framed message to the socket.
+
+        Args:
+            data: Message body.
+
+        Raises:
+            ValueError: If the message exceeds the frame size limit.
+
+        """
         # Write 4-byte length header (big-endian)
         length = len(data)
+        if length > self.max_frame_size:
+            msg = f"Message size {length} exceeds max frame size {self.max_frame_size}"
+            raise ValueError(msg)
         self.conn.sendall(struct.pack(">I", length))
 
         # Write message body
         self.conn.sendall(data)
 
     def _read_exact(self, n: int) -> bytes | None:
-        """Read exactly n bytes from the socket."""
-        data = b""
+        """Read exactly n bytes from the socket.
+
+        Args:
+            n: Number of bytes to read.
+
+        Returns:
+            The bytes, or None if the peer closed before sending any.
+
+        Raises:
+            RuntimeError: If the peer closed after sending only part of them.
+
+        """
+        data = bytearray()
         while len(data) < n:
-            chunk = self.conn.recv(n - len(data))
+            chunk = self.conn.recv(min(n - len(data), _RECV_CHUNK_SIZE))
             if not chunk:
-                return None if len(data) == 0 else data
+                if not data:
+                    return None
+                msg = f"Connection closed after {len(data)} of {n} bytes"
+                raise RuntimeError(msg)
             data += chunk
-        return data
+        return bytes(data)
+
+
+def _bind_socket(socket_path: str) -> socket.socket:
+    """Create the worker's listening socket.
+
+    The socket never grants access to other users, whatever the umask. The
+    umask can only narrow the result further, it is never widened.
+
+    Args:
+        socket_path: Path to the Unix domain socket.
+
+    Returns:
+        A listening Unix domain socket.
+
+    Raises:
+        FileExistsError: If the path exists and is not a socket.
+
+    """
+    path = Path(socket_path)
+    if path.is_socket() and not path.is_symlink():
+        path.unlink()
+    elif path.exists() or path.is_symlink():
+        msg = f"Refusing to replace {socket_path}: not a socket"
+        raise FileExistsError(msg)
+
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    old_umask = os.umask(0o777)
+    try:
+        os.umask(old_umask | 0o117)
+        sock.bind(socket_path)
+    except OSError:
+        sock.close()
+        raise
+    finally:
+        os.umask(old_umask)
+
+    # Connections are served one at a time, so health probes wait in the backlog
+    sock.listen(socket.SOMAXCONN)
+    return sock
 
 
 class Worker:
@@ -106,15 +196,7 @@ class Worker:
 
     def start(self) -> None:
         """Start the worker and listen for requests."""
-        # Remove socket file if it exists
-        socket_file = Path(self.socket_path)
-        if socket_file.exists():
-            socket_file.unlink()
-
-        # Create Unix domain socket
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.bind(self.socket_path)
-        sock.listen(1)
+        sock = _bind_socket(self.socket_path)
 
         logger.info("Worker listening on %s", self.socket_path)
 
@@ -177,7 +259,8 @@ class Worker:
                     # Legacy format - treat as request
                     request = msg_data
 
-                logger.debug(f"Received request: {request}")
+                # Never log the body, it may contain user data
+                logger.debug("Received request %s: %s", request.get("id"), request.get("method"))
 
                 # Track current request ID for cancellation
                 current_request_id = request.get("id", 0)
@@ -190,8 +273,7 @@ class Worker:
 
                 # Send response in legacy format for now
                 # NOTE: Will switch to wrapped format once Go side is updated
-                response_bytes = self.framed_conn.codec.encode(response)
-                self.framed_conn.write_message(response_bytes)
+                self.framed_conn.write_message(self._encode_response(response))
 
             except BrokenPipeError:
                 # Connection closed due to cancellation - this is expected behavior
@@ -209,6 +291,27 @@ class Worker:
                 except Exception:  # noqa: S110
                     pass
                 break
+
+    def _encode_response(self, response: dict[str, Any]) -> bytes:
+        """Encode a response, replacing one that is too large with an error.
+
+        The Go side drops the connection on an oversized frame, which would
+        hide the reason from the caller.
+
+        Args:
+            response: Response to encode.
+
+        Returns:
+            The encoded response or error.
+
+        """
+        codec = self.framed_conn.codec
+        limit = self.framed_conn.max_frame_size
+        data = codec.encode(response)
+        if len(data) <= limit:
+            return data
+        error = f"Response size {len(data)} exceeds max frame size {limit}"
+        return codec.encode({"id": response.get("id", 0), "ok": False, "error": error})
 
     def _process_request(self, request: dict[str, Any]) -> dict[str, Any]:
         """Process a single request and return a response."""
