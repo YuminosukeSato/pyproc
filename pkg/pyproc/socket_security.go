@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // SocketSecurityConfig defines security settings for Unix domain sockets
@@ -52,11 +53,24 @@ func DefaultSocketSecurityConfig() SocketSecurityConfig {
 	return cfg
 }
 
-// SecureSocketPath creates a secure directory for socket files
+// SecureSocketPath creates a secure directory for socket files and returns the
+// path for socketName inside it. The directory must be a real directory owned by
+// the current user, socketName must be a plain file name, and an existing entry
+// is only removed when it is a socket.
 func SecureSocketPath(config SocketSecurityConfig, socketName string) (string, error) {
+	if socketName == "" || socketName == "." || socketName == ".." || socketName != filepath.Base(socketName) {
+		return "", fmt.Errorf("invalid socket name %q", socketName)
+	}
+
 	// Create the socket directory with proper permissions
 	if err := os.MkdirAll(config.SocketDir, config.DirPerms); err != nil {
 		return "", fmt.Errorf("failed to create socket directory %s: %w", config.SocketDir, err)
+	}
+
+	// The default directory lives under a world-writable parent, so another user
+	// may have created it (or a symlink) first.
+	if err := verifySocketDir(config.SocketDir); err != nil {
+		return "", err
 	}
 
 	// Set directory permissions explicitly (in case it already existed)
@@ -67,11 +81,30 @@ func SecureSocketPath(config SocketSecurityConfig, socketName string) (string, e
 	socketPath := filepath.Join(config.SocketDir, socketName)
 
 	// Remove existing socket file if it exists
-	if err := os.RemoveAll(socketPath); err != nil && !os.IsNotExist(err) {
-		return "", fmt.Errorf("failed to remove existing socket file: %w", err)
+	if err := removeStaleSocket(socketPath); err != nil {
+		return "", err
 	}
 
 	return socketPath, nil
+}
+
+// verifySocketDir checks that dir is a real directory owned by the current user.
+func verifySocketDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("failed to stat socket directory: %w", err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("socket directory %s is not a directory", dir)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("failed to determine owner of socket directory %s", dir)
+	}
+	if stat.Uid != uint32(os.Geteuid()) {
+		return fmt.Errorf("socket directory %s is owned by uid %d, not the current user", dir, stat.Uid)
+	}
+	return nil
 }
 
 // SetSocketPermissions sets the appropriate permissions on a socket file
@@ -79,35 +112,42 @@ func SetSocketPermissions(socketPath string, perms os.FileMode) error {
 	return os.Chmod(socketPath, perms)
 }
 
-// VerifyPeerCredentials verifies the credentials of a peer connection using SO_PEERCRED
-func VerifyPeerCredentials(conn net.Conn, config SocketSecurityConfig) error {
+// peerCredentials returns the credentials of the process on the other end of conn.
+func peerCredentials(conn net.Conn) (*PeerCredentials, error) {
 	unixConn, ok := conn.(*net.UnixConn)
 	if !ok {
-		return errors.New("connection is not a Unix domain socket")
+		return nil, errors.New("connection is not a Unix domain socket")
 	}
 
 	// Get the underlying file descriptor
 	rawConn, err := unixConn.SyscallConn()
 	if err != nil {
-		return fmt.Errorf("failed to get raw connection: %w", err)
+		return nil, fmt.Errorf("failed to get raw connection: %w", err)
 	}
 
 	var peerCreds *PeerCredentials
 	var credErr error
 
-	// Get peer credentials using SO_PEERCRED
 	err = rawConn.Control(func(fd uintptr) {
 		peerCreds, credErr = getPeerCredentials(int(fd))
 	})
-
 	if err != nil {
-		return fmt.Errorf("failed to control connection: %w", err)
+		return nil, fmt.Errorf("failed to control connection: %w", err)
 	}
 	if credErr != nil {
-		return fmt.Errorf("failed to get peer credentials: %w", credErr)
+		return nil, fmt.Errorf("failed to get peer credentials: %w", credErr)
 	}
 	if peerCreds == nil {
-		return errors.New("peer credentials are nil")
+		return nil, errors.New("peer credentials are nil")
+	}
+	return peerCreds, nil
+}
+
+// VerifyPeerCredentials verifies the credentials of a peer connection using SO_PEERCRED
+func VerifyPeerCredentials(conn net.Conn, config SocketSecurityConfig) error {
+	peerCreds, err := peerCredentials(conn)
+	if err != nil {
+		return err
 	}
 
 	// Verify credentials against configuration
@@ -185,18 +225,19 @@ func NewSecureListener(socketPath string, config SocketSecurityConfig) (*SecureL
 	}, nil
 }
 
-// Accept accepts a connection and verifies peer credentials
+// Accept returns the next connection whose peer credentials are allowed.
+// Connections from other peers are closed and skipped, so a rejected client
+// cannot stop a server loop that treats Accept errors as fatal.
 func (l *SecureListener) Accept() (net.Conn, error) {
-	conn, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
+	for {
+		conn, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if err := VerifyPeerCredentials(conn, l.config); err != nil {
+			_ = conn.Close()
+			continue
+		}
+		return conn, nil
 	}
-
-	// Verify peer credentials
-	if err := VerifyPeerCredentials(conn, l.config); err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("peer verification failed: %w", err)
-	}
-
-	return conn, nil
 }

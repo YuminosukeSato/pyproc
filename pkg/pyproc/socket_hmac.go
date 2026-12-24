@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"time"
 )
 
@@ -113,10 +114,24 @@ func (h *HMACAuth) AuthenticateServer(conn net.Conn) error {
 	return nil
 }
 
+// maxPendingHandshakes bounds how many unauthenticated connections an
+// HMACListener serves at once.
+const maxPendingHandshakes = 64
+
 // HMACListener wraps a listener with HMAC authentication
 type HMACListener struct {
 	net.Listener
 	auth *HMACAuth
+
+	startOnce sync.Once
+	closeOnce sync.Once
+	results   chan acceptResult
+	done      chan struct{}
+}
+
+type acceptResult struct {
+	conn net.Conn
+	err  error
 }
 
 // NewHMACListener creates a new HMAC-authenticated listener
@@ -124,23 +139,67 @@ func NewHMACListener(listener net.Listener, secret []byte) *HMACListener {
 	return &HMACListener{
 		Listener: listener,
 		auth:     NewHMACAuth(secret),
+		results:  make(chan acceptResult),
+		done:     make(chan struct{}),
 	}
 }
 
-// Accept accepts a connection and performs HMAC authentication
+// Accept returns the next authenticated connection. Handshakes run concurrently,
+// and connections that fail authentication are closed and skipped, so a client
+// without the secret can neither stall nor stop the server.
 func (l *HMACListener) Accept() (net.Conn, error) {
-	conn, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
+	l.startOnce.Do(func() { go l.acceptLoop() })
+	select {
+	case res := <-l.results:
+		return res.conn, res.err
+	case <-l.done:
+		return nil, net.ErrClosed
 	}
+}
 
-	// Perform authentication
-	if err := l.auth.AuthenticateServer(conn); err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("authentication failed: %w", err)
+// Close closes the underlying listener and unblocks Accept.
+func (l *HMACListener) Close() error {
+	l.closeOnce.Do(func() { close(l.done) })
+	return l.Listener.Close()
+}
+
+func (l *HMACListener) acceptLoop() {
+	pending := make(chan struct{}, maxPendingHandshakes)
+	for {
+		select {
+		case pending <- struct{}{}:
+		case <-l.done:
+			return
+		}
+		conn, err := l.Listener.Accept()
+		if err != nil {
+			<-pending
+			if !l.deliver(acceptResult{err: err}) {
+				return
+			}
+			continue
+		}
+		go func() {
+			defer func() { <-pending }()
+			if err := l.auth.AuthenticateServer(conn); err != nil {
+				_ = conn.Close()
+				return
+			}
+			if !l.deliver(acceptResult{conn: conn}) {
+				_ = conn.Close()
+			}
+		}()
 	}
+}
 
-	return conn, nil
+// deliver hands a result to Accept and reports whether the listener is still open.
+func (l *HMACListener) deliver(res acceptResult) bool {
+	select {
+	case l.results <- res:
+		return true
+	case <-l.done:
+		return false
+	}
 }
 
 // SecureConn wraps a connection with HMAC authentication

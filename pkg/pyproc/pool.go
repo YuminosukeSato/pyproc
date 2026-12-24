@@ -245,7 +245,7 @@ func (p *Pool) Start(ctx context.Context) error {
 	// We do minimal pre-population to reduce startup latency while avoiding complexity
 	for _, pw := range p.workers {
 		// Pre-populate just one connection per worker for faster first call
-		conn, err := p.connect(pw.worker.GetSocketPath())
+		conn, err := p.connectWorker(pw.worker)
 		if err != nil {
 			p.logger.Debug("failed to pre-populate connection", "error", err)
 			continue
@@ -363,7 +363,7 @@ func (p *Pool) Call(ctx context.Context, method string, input interface{}, outpu
 	default:
 		// Create new connection if pool is empty
 		var err error
-		conn, err = p.connect(pw.worker.GetSocketPath())
+		conn, err = p.connectWorker(pw.worker)
 		if err != nil {
 			if span != nil {
 				span.RecordError(err)
@@ -648,6 +648,22 @@ func (p *Pool) connect(socketPath string) (net.Conn, error) {
 	conn, err := net.Dial("unix", socketPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to %s: %w", socketPath, err)
+	}
+	return conn, nil
+}
+
+// connectWorker connects to a worker of this pool. Workers spawned by the pool
+// are verified on every new connection, not only at startup.
+func (p *Pool) connectWorker(worker workerHandle) (net.Conn, error) {
+	conn, err := p.connect(worker.GetSocketPath())
+	if err != nil {
+		return nil, err
+	}
+	if managed, ok := worker.(*Worker); ok {
+		if err := managed.verifyPeer(conn); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
 	}
 	return conn, nil
 }

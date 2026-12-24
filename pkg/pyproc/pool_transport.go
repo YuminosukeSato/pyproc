@@ -196,6 +196,7 @@ func (p *PoolWithTransport) Start(ctx context.Context) error {
 			Options: map[string]interface{}{
 				"timeout":      5 * time.Second,
 				"idle_timeout": 30 * time.Second,
+				"verify_peer":  worker.verifyPeer,
 			},
 		}
 	}
