@@ -1,18 +1,23 @@
-run:
-  timeout: 5m
-
+version: "2"
 linters:
   enable:
-    - govet
-    - staticcheck
-    - revive
     - misspell
-    - errcheck
-
-issues:
-  exclude-use-default: false
-  exclude-rules:
-    - path: "bench/"
-      linters:
-        - revive
-        - staticcheck
+    - revive
+  exclusions:
+    generated: lax
+    rules:
+      - linters:
+          - revive
+          - staticcheck
+        path: bench/
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
+formatters:
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
