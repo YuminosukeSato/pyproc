@@ -75,6 +75,9 @@ func (t *UDSTransport) connect() error {
 	if err != nil {
 		return fmt.Errorf("failed to connect to %s: %w", t.config.Address, err)
 	}
+	if err := t.verifyPeer(conn); err != nil {
+		return err
+	}
 
 	t.conn = conn
 	t.framer = framing.NewFramer(conn)
@@ -82,6 +85,19 @@ func (t *UDSTransport) connect() error {
 	t.lastUsed = time.Now()
 
 	t.logger.Debug("UDS transport connected", "address", t.config.Address)
+	return nil
+}
+
+// verifyPeer runs the optional "verify_peer" check and closes conn if it fails.
+func (t *UDSTransport) verifyPeer(conn net.Conn) error {
+	verify, ok := t.config.Options["verify_peer"].(func(net.Conn) error)
+	if !ok {
+		return nil
+	}
+	if err := verify(conn); err != nil {
+		_ = conn.Close()
+		return err
+	}
 	return nil
 }
 
@@ -153,6 +169,9 @@ func (t *UDSTransport) reconnect() error {
 	conn, err := net.DialTimeout("unix", t.config.Address, timeout)
 	if err != nil {
 		return fmt.Errorf("failed to reconnect to %s: %w", t.config.Address, err)
+	}
+	if err := t.verifyPeer(conn); err != nil {
+		return err
 	}
 
 	t.conn = conn

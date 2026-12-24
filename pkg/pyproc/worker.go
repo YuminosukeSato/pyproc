@@ -2,6 +2,7 @@ package pyproc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -81,10 +82,11 @@ func (w *Worker) Start(ctx context.Context) error {
 	w.waitErr = nil
 	w.cmdMu.Unlock()
 
-	// Clean up any existing socket file
-	if err := os.Remove(w.cfg.SocketPath); err != nil && !os.IsNotExist(err) {
-		w.logger.WarnContext(ctx, "Failed to remove existing socket file",
-			"error", err)
+	// Clean up any existing socket file. A leftover we cannot remove may belong
+	// to someone else, so starting anyway could connect us to a foreign process.
+	if err := removeStaleSocket(w.cfg.SocketPath); err != nil {
+		w.state.Store(int32(WorkerStateStopped))
+		return fmt.Errorf("failed to prepare worker socket: %w", err)
 	}
 
 	// Create the command
@@ -114,6 +116,10 @@ func (w *Worker) Start(ctx context.Context) error {
 	w.pid.Store(int32(cmd.Process.Pid))
 	w.logger.InfoContext(ctx, "Worker process started", "pid", cmd.Process.Pid)
 
+	// Start monitoring goroutine
+	doneCh := w.doneCh
+	go w.monitor()
+
 	// Wait for the socket to be available
 	socketReady := make(chan error, 1)
 	go func() {
@@ -127,10 +133,15 @@ func (w *Worker) Start(ctx context.Context) error {
 				// Try to connect to the socket
 				conn, err := net.Dial("unix", w.cfg.SocketPath)
 				if err == nil {
+					// Never report ready on a socket owned by someone else
+					err = w.verifyPeer(conn)
 					_ = conn.Close()
-					socketReady <- nil
+					socketReady <- err
 					return
 				}
+			case <-doneCh:
+				socketReady <- errors.New("worker process exited before its socket was ready")
+				return
 			case <-timeout:
 				socketReady <- fmt.Errorf("worker start timeout after %v", w.cfg.StartTimeout)
 				return
@@ -140,9 +151,6 @@ func (w *Worker) Start(ctx context.Context) error {
 			}
 		}
 	}()
-
-	// Start monitoring goroutine
-	go w.monitor()
 
 	// Wait for socket to be ready
 	if err := <-socketReady; err != nil {
@@ -155,6 +163,45 @@ func (w *Worker) Start(ctx context.Context) error {
 	w.state.Store(int32(WorkerStateRunning))
 	w.logger.InfoContext(ctx, "Worker ready")
 
+	return nil
+}
+
+// verifyPeer checks that the process listening on the worker socket is the one
+// this Worker spawned, or at least runs as the same user. Without this check a
+// local user who binds the path first could impersonate the worker.
+func (w *Worker) verifyPeer(conn net.Conn) error {
+	creds, err := peerCredentials(conn)
+	if err != nil {
+		return fmt.Errorf("failed to verify worker socket peer: %w", err)
+	}
+	if !isTrustedPeer(creds, uint32(os.Geteuid()), w.pid.Load()) {
+		return fmt.Errorf("worker socket %s is owned by unexpected peer (uid %d)", w.cfg.SocketPath, creds.UID)
+	}
+	return nil
+}
+
+// isTrustedPeer accepts a peer that runs as uid, or that is the spawned process
+// itself, which may have dropped privileges before binding the socket.
+func isTrustedPeer(creds *PeerCredentials, uid uint32, pid int32) bool {
+	return creds.UID == uid || (pid != 0 && creds.PID == pid)
+}
+
+// removeStaleSocket removes a leftover Unix domain socket at path. It refuses to
+// delete anything that is not a socket.
+func removeStaleSocket(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("failed to stat socket path: %w", err)
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("refusing to remove %s: not a socket", path)
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to remove existing socket: %w", err)
+	}
 	return nil
 }
 
