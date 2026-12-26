@@ -31,7 +31,7 @@ go get github.com/YuminosukeSato/pyproc@latest
 Install the Python worker package:
 
 ```bash
-pip install 'pyproc-worker @ git+https://github.com/YuminosukeSato/pyproc.git@v0.8.0#subdirectory=worker/python'
+pip install 'pyproc-worker @ https://github.com/YuminosukeSato/pyproc/archive/refs/tags/v0.8.0.zip#subdirectory=worker/python'
 ```
 
 ???+ tip "Using a Virtual Environment"
@@ -40,7 +40,7 @@ pip install 'pyproc-worker @ git+https://github.com/YuminosukeSato/pyproc.git@v0
     ```bash
     python3 -m venv venv
     source venv/bin/activate  # On Windows: venv\Scripts\activate
-    pip install 'pyproc-worker @ git+https://github.com/YuminosukeSato/pyproc.git@v0.8.0#subdirectory=worker/python'
+    pip install 'pyproc-worker @ https://github.com/YuminosukeSato/pyproc/archive/refs/tags/v0.8.0.zip#subdirectory=worker/python'
     ```
 
 ## Step 2: Create a Python Worker

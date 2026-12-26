@@ -1,123 +1,25 @@
 # Benchmarks
 
-Performance benchmarks for pyproc Pool operations.
-
-## Overview
-
-This directory contains performance benchmarks to measure the efficiency and scalability of pyproc's worker pool implementation.
-
-## Running Benchmarks
-
-### Run all benchmarks
-```bash
-go test -bench=. -benchmem ./bench
-```
-
-### Run specific benchmark
-```bash
-go test -bench=BenchmarkPoolCall -benchmem ./bench
-```
-
-### Run with custom parameters
-```bash
-# Run benchmarks 10 times
-go test -bench=. -benchmem -benchtime=10s ./bench
-
-# Generate CPU profile
-go test -bench=. -benchmem -cpuprofile=cpu.prof ./bench
-```
-
-## Current Benchmarks
-
-### BenchmarkPoolCall
-Measures the performance of single `Pool.Call` operations with various payload sizes.
-
-**Metrics:**
-- Operations per second
-- Latency (ns/op)
-- Memory allocation per operation
-- Number of allocations
-
-### BenchmarkPoolConcurrent
-Tests the pool's ability to handle concurrent requests under load.
-
-**Parameters tested:**
-- Different worker counts (1, 2, 4, 8)
-- Various concurrency levels
-- Different payload sizes
-
-## Interpreting Results
-
-Example output:
-```
-BenchmarkPoolCall-8         1000    1045875 ns/op    2048 B/op    42 allocs/op
-```
-
-- `BenchmarkPoolCall-8`: Benchmark name with GOMAXPROCS value
-- `1000`: Number of iterations
-- `1045875 ns/op`: Nanoseconds per operation (~1ms)
-- `2048 B/op`: Bytes allocated per operation
-- `42 allocs/op`: Number of allocations per operation
-
-## Performance Goals
-
-Target performance metrics for pyproc:
-- **Latency**: < 1ms for small payloads (< 1KB)
-- **Throughput**: 1-5k RPS per worker
-- **Memory**: < 10KB per request
-- **Scalability**: Linear scaling up to 8 workers
-
-## Profiling
-
-To analyze performance bottlenecks:
+Run local process benchmarks from the repository root with a supported Python worker on PATH.
 
 ```bash
-# Generate profiles
-go test -bench=. -cpuprofile=cpu.prof -memprofile=mem.prof ./bench
-
-# Analyze CPU profile
-go tool pprof cpu.prof
-
-# Analyze memory profile
-go tool pprof mem.prof
+(cd worker/python && uv sync --frozen --python 3.12)
+export PATH="$PWD/worker/python/.venv/bin:$PATH"
+go test -run '^$' -bench '^BenchmarkLatencyPercentiles$' -benchtime=10s -benchmem ./bench
 ```
 
-## RPC Protocol Comparison
+The latency benchmark checks each response from the example worker. It sorts the samples and reports nearest-rank p50, p95 and p99 in microseconds. The CI job rejects invalid runs and warns when p50 reaches 100 microseconds or p99 reaches 500 microseconds.
 
-### Overview
-Additional benchmarks comparing pyproc's native protocol against standard RPC protocols (JSON-RPC, XML-RPC, MessagePack-RPC) over Unix Domain Sockets.
+## Select the right measurement
 
-### Running RPC Comparison
-```bash
-# Quick comparison
-make bench-comparison
+| Benchmark | Scope |
+| --- | --- |
+| BenchmarkPool and BenchmarkPoolParallel | Calls to a small example function at different worker counts |
+| BenchmarkConcurrentRequests | Concurrent callers sharing a pool |
+| BenchmarkPayloadSize | Round trips with integer arrays |
+| BenchmarkCodecs | Local serialization and deserialization, excluding IPC |
+| BenchmarkTypedAPI | Generic typed calls over the default protocol |
 
-# Detailed report with results saved to file
-make bench-comparison-report
+Record CPU and memory limits, worker count, operating system, interpreter and Go versions with the results. Do not reuse old percentile results produced before the sorting fix. A small function that doubles an integer cannot establish production ML throughput.
 
-# Manual run
-go test -bench=BenchmarkRPC -benchtime=100x ./bench
-```
-
-### Protocol Performance Comparison
-
-| Protocol | Protocol Overhead | Expected Latency (p50) | 
-|----------|------------------|----------------------|
-| pyproc   | 4 bytes          | ~45μs                |
-| JSON-RPC | ~50 bytes        | ~100μs               |
-| XML-RPC  | ~100 bytes       | ~150μs               |
-| MsgPack  | ~20 bytes        | ~80μs                |
-
-### Key Advantages of pyproc
-
-1. **Minimal Protocol Overhead**: Only 4-byte length header vs full RPC metadata
-2. **No RPC Parsing**: Direct JSON payload without RPC envelope
-3. **Optimized for UDS**: Designed specifically for local IPC
-
-## Contributing
-
-When adding new benchmarks:
-1. Follow the naming convention `BenchmarkXxx`
-2. Include relevant metrics in comments
-3. Test with different input sizes and concurrency levels
-4. Update this README with benchmark descriptions
+The older RPC and tracing experiments have separate prerequisites and are outside the validated latency job. The [roadmap](../docs/roadmap.md) describes the evidence needed for a comparison with other libraries.

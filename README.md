@@ -172,7 +172,7 @@ go get github.com/YuminosukeSato/pyproc@latest
 
 **Python side:**
 ```bash
-pip install 'pyproc-worker @ git+https://github.com/YuminosukeSato/pyproc.git@v0.8.0#subdirectory=worker/python'
+pip install 'pyproc-worker @ https://github.com/YuminosukeSato/pyproc/archive/refs/tags/v0.8.0.zip#subdirectory=worker/python'
 ```
 
 ### 2. Create a Python Worker
@@ -348,8 +348,8 @@ go get github.com/YuminosukeSato/pyproc@latest
 
 #### Python Worker
 ```bash
-# Install from PyPI
-pip install 'pyproc-worker @ git+https://github.com/YuminosukeSato/pyproc.git@v0.8.0#subdirectory=worker/python'
+# Install the 0.2.0 worker from the tagged source archive
+pip install 'pyproc-worker @ https://github.com/YuminosukeSato/pyproc/archive/refs/tags/v0.8.0.zip#subdirectory=worker/python'
 
 # Or install from source
 cd worker/python
@@ -573,7 +573,7 @@ COPY . .
 RUN go build -o myapp .
 
 FROM python:3.11-slim
-RUN pip install 'pyproc-worker @ git+https://github.com/YuminosukeSato/pyproc.git@v0.8.0#subdirectory=worker/python' numpy pandas scikit-learn
+RUN pip install 'pyproc-worker @ https://github.com/YuminosukeSato/pyproc/archive/refs/tags/v0.8.0.zip#subdirectory=worker/python' numpy pandas scikit-learn
 COPY --from=builder /app/myapp /app/myapp
 COPY worker.py /app/
 WORKDIR /app

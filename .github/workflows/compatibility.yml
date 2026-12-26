@@ -46,7 +46,7 @@ jobs:
         run: |
           uv sync --project worker/python --python "$PYTHON_VERSION" --locked --no-editable --extra dev --extra telemetry
           export PATH="$GITHUB_WORKSPACE/worker/python/.venv/bin:$PATH"
-          python3 -m pytest -q worker/python/tests
+          python3 -m pytest -q --import-mode=importlib worker/python/tests
           go test -race -count=1 -timeout 2m ./integration
 
       # These versions are outside requires-python. Probe source compatibility
