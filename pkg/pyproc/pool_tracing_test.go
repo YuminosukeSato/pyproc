@@ -9,12 +9,12 @@ import (
 )
 
 // createTestPoolForTracing creates a simple pool for tracing tests
-func createTestPoolForTracing(tb testing.TB, workers int) *Pool {
+func createTestPoolForTracing(tb testing.TB, workerCount int) *Pool {
 	tb.Helper()
 
-	opts := PoolOptions{
+	poolOptions := PoolOptions{
 		Config: PoolConfig{
-			Workers:              workers,
+			Workers:              workerCount,
 			MaxInFlight:          10,
 			MaxInFlightPerWorker: 1,
 			HealthInterval:       30 * time.Second,
@@ -27,7 +27,7 @@ func createTestPoolForTracing(tb testing.TB, workers int) *Pool {
 	}
 
 	logger := NewLogger(LoggingConfig{Level: "error", Format: "json"})
-	pool, err := NewPool(opts, logger)
+	pool, err := NewPool(poolOptions, logger)
 	if err != nil {
 		tb.Fatalf("Failed to create pool: %v", err)
 	}
@@ -65,11 +65,11 @@ func TestPool_TracerSetAndGet(t *testing.T) {
 	}
 
 	// Create a tracer
-	tp := trace.NewTracerProvider()
+	tracerProvider := trace.NewTracerProvider()
 	defer func() {
-		_ = tp.Shutdown(context.Background()) //nolint:errcheck
+		_ = tracerProvider.Shutdown(context.Background()) //nolint:errcheck
 	}()
-	tracer := tp.Tracer("test")
+	tracer := tracerProvider.Tracer("test")
 
 	// Set tracer
 	returnedPool := pool.WithTracer(tracer)
@@ -95,11 +95,11 @@ func TestPool_TracingNilSpan(t *testing.T) {
 	// pool.tracer is nil, so all span operations should be skipped
 	// This should not panic
 	ctx := context.Background()
-	input := map[string]interface{}{"value": 42}
-	var output map[string]interface{}
+	predictInput := map[string]interface{}{"value": 42}
+	var predictOutput map[string]interface{}
 
 	// This will fail because pool is not started, but it should not panic
-	_ = pool.Call(ctx, "predict", input, &output)
+	_ = pool.Call(ctx, "predict", predictInput, &predictOutput)
 
 	// If we get here without panic, the nil checks worked
 }
@@ -112,12 +112,12 @@ func BenchmarkPool_CallTracingOverhead(b *testing.B) {
 
 	// Don't set a tracer - measure nil check overhead
 	ctx := context.Background()
-	input := map[string]interface{}{"value": 42}
-	var output map[string]interface{}
+	predictInput := map[string]interface{}{"value": 42}
+	var predictOutput map[string]interface{}
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		// This will fail, but we're measuring the overhead of the nil checks
-		_ = pool.Call(ctx, "predict", input, &output)
+		_ = pool.Call(ctx, "predict", predictInput, &predictOutput)
 	}
 }

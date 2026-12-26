@@ -21,11 +21,11 @@ const (
 )
 
 const (
-	defaultConnectTimeout = 5 * time.Second
-	// defaultMaxRetries with defaultRetryInterval yields ~4 min total wait
+	defaultDialTimeout = 5 * time.Second
+	// defaultMaxDialAttempts with defaultInitialRetryDelay yields ~4 min total wait
 	// (500ms + 1s + 2s + 4s + 8s + 16s + 32s + 64s + 128s ≈ 255.5s).
-	defaultMaxRetries    = 10
-	defaultRetryInterval = 500 * time.Millisecond
+	defaultMaxDialAttempts   = 10
+	defaultInitialRetryDelay = 500 * time.Millisecond
 )
 
 // ExternalWorkerOptions configures an ExternalWorker.
@@ -49,11 +49,11 @@ type ExternalWorkerOptions struct {
 // worker via a well-known Unix Domain Socket path rather than spawning a child
 // process.
 type ExternalWorker struct {
-	socketPath     string
-	connectTimeout time.Duration
-	maxRetries     int
-	retryInterval  time.Duration
-	state          atomic.Int32
+	socketPath        string
+	dialTimeout       time.Duration
+	maxDialAttempts   int
+	initialRetryDelay time.Duration
+	state             atomic.Int32
 }
 
 // NewExternalWorker creates a new ExternalWorker that connects to the given
@@ -71,19 +71,19 @@ func NewExternalWorker(socketPath string, connectTimeout time.Duration) *Externa
 // NewExternalWorkerWithOptions creates a new ExternalWorker from options.
 func NewExternalWorkerWithOptions(opts ExternalWorkerOptions) *ExternalWorker {
 	if opts.ConnectTimeout <= 0 {
-		opts.ConnectTimeout = defaultConnectTimeout
+		opts.ConnectTimeout = defaultDialTimeout
 	}
 	if opts.MaxRetries <= 0 {
-		opts.MaxRetries = defaultMaxRetries
+		opts.MaxRetries = defaultMaxDialAttempts
 	}
 	if opts.RetryInterval <= 0 {
-		opts.RetryInterval = defaultRetryInterval
+		opts.RetryInterval = defaultInitialRetryDelay
 	}
 	return &ExternalWorker{
-		socketPath:     opts.SocketPath,
-		connectTimeout: opts.ConnectTimeout,
-		maxRetries:     opts.MaxRetries,
-		retryInterval:  opts.RetryInterval,
+		socketPath:        opts.SocketPath,
+		dialTimeout:       opts.ConnectTimeout,
+		maxDialAttempts:   opts.MaxRetries,
+		initialRetryDelay: opts.RetryInterval,
 	}
 }
 
@@ -96,20 +96,20 @@ func NewExternalWorkerWithOptions(opts ExternalWorkerOptions) *ExternalWorker {
 // total wait time (e.g. context.WithTimeout). Without a deadline, Start may
 // block for the full backoff duration (~4 min with defaults).
 func (w *ExternalWorker) Start(ctx context.Context) error {
-	var lastErr error
-	interval := w.retryInterval
-	for i := 0; i < w.maxRetries; i++ {
-		if i > 0 {
+	var lastDialErr error
+	retryDelay := w.initialRetryDelay
+	for attempt := 0; attempt < w.maxDialAttempts; attempt++ {
+		if attempt > 0 {
 			select {
 			case <-ctx.Done():
 				return fmt.Errorf("external worker connection cancelled: %w", ctx.Err())
-			case <-time.After(interval):
+			case <-time.After(retryDelay):
 			}
-			interval *= 2
+			retryDelay *= 2
 		}
-		conn, err := net.DialTimeout("unix", w.socketPath, w.connectTimeout)
+		conn, err := net.DialTimeout("unix", w.socketPath, w.dialTimeout)
 		if err != nil {
-			lastErr = err
+			lastDialErr = err
 			continue
 		}
 		_ = conn.Close()
@@ -117,7 +117,7 @@ func (w *ExternalWorker) Start(ctx context.Context) error {
 		return nil
 	}
 	return fmt.Errorf("external worker socket unreachable at %s after %d attempts: %w",
-		w.socketPath, w.maxRetries, lastErr)
+		w.socketPath, w.maxDialAttempts, lastDialErr)
 }
 
 // Stop transitions the external worker to the stopped state. It does not
@@ -131,11 +131,11 @@ func (w *ExternalWorker) Stop() error {
 // socket. A worker that serves one connection at a time leaves probes waiting in
 // its listen backlog; a full backlog (EAGAIN) means it is busy, not gone.
 func (w *ExternalWorker) IsHealthy(_ context.Context) bool {
-	conn, err := net.DialTimeout("unix", w.socketPath, w.connectTimeout)
+	probeConn, err := net.DialTimeout("unix", w.socketPath, w.dialTimeout)
 	if err != nil {
 		return errors.Is(err, syscall.EAGAIN)
 	}
-	_ = conn.Close()
+	_ = probeConn.Close()
 	return true
 }
 

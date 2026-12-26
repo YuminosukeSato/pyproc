@@ -23,9 +23,9 @@ type PoolMetrics struct {
 	RequestsTimeout   atomic.Uint64
 
 	// Latency tracking
-	latencyMu    sync.RWMutex
-	latencies    []time.Duration
-	maxLatencies int
+	latencyMu         sync.RWMutex
+	latencySamples    []time.Duration
+	maxLatencySamples int
 
 	// Worker metrics
 	WorkerRestarts atomic.Uint64
@@ -39,8 +39,8 @@ type PoolMetrics struct {
 // NewPoolMetrics creates a new metrics tracker
 func NewPoolMetrics() *PoolMetrics {
 	return &PoolMetrics{
-		maxLatencies: 10000, // Keep last 10k latencies for percentile calculation
-		latencies:    make([]time.Duration, 0, 10000),
+		maxLatencySamples: 10000, // Keep last 10k latencies for percentile calculation
+		latencySamples:    make([]time.Duration, 0, 10000),
 	}
 }
 
@@ -49,11 +49,11 @@ func (m *PoolMetrics) RecordLatency(latency time.Duration) {
 	m.latencyMu.Lock()
 	defer m.latencyMu.Unlock()
 
-	if len(m.latencies) >= m.maxLatencies {
+	if len(m.latencySamples) >= m.maxLatencySamples {
 		// Remove oldest entry
-		m.latencies = m.latencies[1:]
+		m.latencySamples = m.latencySamples[1:]
 	}
-	m.latencies = append(m.latencies, latency)
+	m.latencySamples = append(m.latencySamples, latency)
 }
 
 // GetLatencyPercentile calculates latency percentile
@@ -61,25 +61,25 @@ func (m *PoolMetrics) GetLatencyPercentile(percentile float64) time.Duration {
 	m.latencyMu.RLock()
 	defer m.latencyMu.RUnlock()
 
-	if len(m.latencies) == 0 {
+	if len(m.latencySamples) == 0 {
 		return 0
 	}
 
 	// Create a copy for sorting
-	sorted := make([]time.Duration, len(m.latencies))
-	copy(sorted, m.latencies)
-	slices.Sort(sorted)
+	sortedLatencies := make([]time.Duration, len(m.latencySamples))
+	copy(sortedLatencies, m.latencySamples)
+	slices.Sort(sortedLatencies)
 
 	// Simple percentile calculation (not perfectly accurate but fast)
-	index := int(float64(len(sorted)-1) * percentile / 100.0)
-	if index < 0 {
-		index = 0
+	percentileIndex := int(float64(len(sortedLatencies)-1) * percentile / 100.0)
+	if percentileIndex < 0 {
+		percentileIndex = 0
 	}
-	if index >= len(sorted) {
-		index = len(sorted) - 1
+	if percentileIndex >= len(sortedLatencies) {
+		percentileIndex = len(sortedLatencies) - 1
 	}
 
-	return sorted[index]
+	return sortedLatencies[percentileIndex]
 }
 
 // GetMetricsSnapshot returns a snapshot of current metrics.
@@ -88,13 +88,13 @@ func (m *PoolMetrics) GetLatencyPercentile(percentile float64) time.Duration {
 func (m *PoolMetrics) GetMetricsSnapshot() MetricsSnapshot {
 	m.latencyMu.RLock()
 	var p50, p95, p99 time.Duration
-	if len(m.latencies) > 0 {
-		sorted := make([]time.Duration, len(m.latencies))
-		copy(sorted, m.latencies)
-		slices.Sort(sorted)
-		p50 = percentileFromSorted(sorted, 50)
-		p95 = percentileFromSorted(sorted, 95)
-		p99 = percentileFromSorted(sorted, 99)
+	if len(m.latencySamples) > 0 {
+		sortedLatencies := make([]time.Duration, len(m.latencySamples))
+		copy(sortedLatencies, m.latencySamples)
+		slices.Sort(sortedLatencies)
+		p50 = percentileFromSorted(sortedLatencies, 50)
+		p95 = percentileFromSorted(sortedLatencies, 95)
+		p99 = percentileFromSorted(sortedLatencies, 99)
 	}
 	m.latencyMu.RUnlock()
 
@@ -118,15 +118,15 @@ func (m *PoolMetrics) GetMetricsSnapshot() MetricsSnapshot {
 }
 
 // percentileFromSorted returns the value at the given percentile from a pre-sorted slice.
-func percentileFromSorted(sorted []time.Duration, percentile float64) time.Duration {
-	index := int(float64(len(sorted)-1) * percentile / 100.0)
-	if index < 0 {
-		index = 0
+func percentileFromSorted(sortedLatencies []time.Duration, percentile float64) time.Duration {
+	percentileIndex := int(float64(len(sortedLatencies)-1) * percentile / 100.0)
+	if percentileIndex < 0 {
+		percentileIndex = 0
 	}
-	if index >= len(sorted) {
-		index = len(sorted) - 1
+	if percentileIndex >= len(sortedLatencies) {
+		percentileIndex = len(sortedLatencies) - 1
 	}
-	return sorted[index]
+	return sortedLatencies[percentileIndex]
 }
 
 // MetricsSnapshot represents a point-in-time metrics snapshot
@@ -179,14 +179,14 @@ func NewPoolWithMetrics(opts PoolOptions, logger *Logger) (*PoolWithMetrics, err
 
 // Call wraps the pool Call method with metrics
 func (p *PoolWithMetrics) Call(ctx context.Context, method string, input interface{}, output interface{}) error {
-	start := time.Now()
+	callStartedAt := time.Now()
 	p.metrics.RequestsTotal.Add(1)
 	p.metrics.QueueDepth.Add(1)
 	defer p.metrics.QueueDepth.Add(-1)
 
 	err := p.Pool.Call(ctx, method, input, output)
 
-	latency := time.Since(start)
+	latency := time.Since(callStartedAt)
 	p.metrics.RecordLatency(latency)
 
 	if err != nil {
@@ -203,8 +203,8 @@ func (p *PoolWithMetrics) Call(ctx context.Context, method string, input interfa
 	activeConns := p.metrics.ConnectionsActive.Load()
 	totalConns := activeConns + p.metrics.ConnectionsIdle.Load()
 	if totalConns > 0 {
-		utilization := uint64(activeConns * 100 / totalConns)
-		p.metrics.PoolUtilization.Store(utilization)
+		utilizationPercent := uint64(activeConns * 100 / totalConns)
+		p.metrics.PoolUtilization.Store(utilizationPercent)
 	}
 
 	return err

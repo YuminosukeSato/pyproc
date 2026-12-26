@@ -9,7 +9,7 @@ import (
 )
 
 func TestWorker_StopNotStarted(t *testing.T) {
-	cfg := WorkerConfig{
+	workerConfig := WorkerConfig{
 		ID:           "test-worker",
 		SocketPath:   "/tmp/test-stop-not-started.sock",
 		PythonExec:   "python3",
@@ -17,7 +17,7 @@ func TestWorker_StopNotStarted(t *testing.T) {
 		StartTimeout: 1 * time.Second,
 	}
 
-	worker := NewWorker(cfg, nil)
+	worker := NewWorker(workerConfig, nil)
 
 	err := worker.Stop()
 	if err != nil {
@@ -26,7 +26,7 @@ func TestWorker_StopNotStarted(t *testing.T) {
 }
 
 func TestWorker_IsRunning_NotStarted(t *testing.T) {
-	cfg := WorkerConfig{
+	workerConfig := WorkerConfig{
 		ID:           "test-worker",
 		SocketPath:   "/tmp/test-isrunning.sock",
 		PythonExec:   "python3",
@@ -34,7 +34,7 @@ func TestWorker_IsRunning_NotStarted(t *testing.T) {
 		StartTimeout: 1 * time.Second,
 	}
 
-	worker := NewWorker(cfg, nil)
+	worker := NewWorker(workerConfig, nil)
 
 	if worker.IsRunning() {
 		t.Error("worker should not be running before start")
@@ -42,7 +42,7 @@ func TestWorker_IsRunning_NotStarted(t *testing.T) {
 }
 
 func TestWorker_GetPID_NotStarted(t *testing.T) {
-	cfg := WorkerConfig{
+	workerConfig := WorkerConfig{
 		ID:           "test-worker",
 		SocketPath:   "/tmp/test-getpid.sock",
 		PythonExec:   "python3",
@@ -50,7 +50,7 @@ func TestWorker_GetPID_NotStarted(t *testing.T) {
 		StartTimeout: 1 * time.Second,
 	}
 
-	worker := NewWorker(cfg, nil)
+	worker := NewWorker(workerConfig, nil)
 
 	pid := worker.GetPID()
 	if pid != 0 {
@@ -59,7 +59,7 @@ func TestWorker_GetPID_NotStarted(t *testing.T) {
 }
 
 func TestWorker_IsHealthy_NotRunning(t *testing.T) {
-	cfg := WorkerConfig{
+	workerConfig := WorkerConfig{
 		ID:           "test-worker",
 		SocketPath:   "/tmp/test-healthy.sock",
 		PythonExec:   "python3",
@@ -67,7 +67,7 @@ func TestWorker_IsHealthy_NotRunning(t *testing.T) {
 		StartTimeout: 1 * time.Second,
 	}
 
-	worker := NewWorker(cfg, nil)
+	worker := NewWorker(workerConfig, nil)
 	ctx := context.Background()
 
 	if worker.IsHealthy(ctx) {
@@ -77,11 +77,11 @@ func TestWorker_IsHealthy_NotRunning(t *testing.T) {
 
 func TestWorker_DoubleStop(t *testing.T) {
 	requireUnixSocket(t)
-	tmpDir := t.TempDir()
-	workerScript := tmpDir + "/test_worker.py"
-	socketPath := tmpDir + "/t.sock"
+	workerDir := t.TempDir()
+	scriptPath := workerDir + "/test_worker.py"
+	socketPath := workerDir + "/t.sock"
 
-	pythonScript := `
+	scriptSource := `
 import sys
 import os
 project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -96,44 +96,44 @@ def health(req):
 if __name__ == "__main__":
     run_worker("` + socketPath + `")
 `
-	if err := writeTestFile(workerScript, pythonScript); err != nil {
+	if err := writeWorkerScript(scriptPath, scriptSource); err != nil {
 		t.Fatalf("Failed to write worker script: %v", err)
 	}
 
 	projectRoot, _ := absPath("../..")
-	pythonPath := projectRoot + "/worker/python"
+	workerModuleDir := projectRoot + "/worker/python"
 
-	cfg := WorkerConfig{
+	workerConfig := WorkerConfig{
 		ID:           "test-worker",
 		SocketPath:   socketPath,
 		PythonExec:   "python3",
-		WorkerScript: workerScript,
+		WorkerScript: scriptPath,
 		StartTimeout: 5 * time.Second,
 		Env: map[string]string{
-			"PYTHONPATH": pythonPath,
+			"PYTHONPATH": workerModuleDir,
 		},
 	}
 
 	ctx := context.Background()
-	worker := NewWorker(cfg, nil)
+	worker := NewWorker(workerConfig, nil)
 
 	if err := worker.Start(ctx); err != nil {
 		t.Fatalf("Failed to start worker: %v", err)
 	}
 
-	err1 := worker.Stop()
-	err2 := worker.Stop()
+	firstStopErr := worker.Stop()
+	secondStopErr := worker.Stop()
 
-	if err1 != nil {
-		t.Errorf("first stop should succeed: %v", err1)
+	if firstStopErr != nil {
+		t.Errorf("first stop should succeed: %v", firstStopErr)
 	}
-	if err2 != nil {
-		t.Errorf("second stop should succeed (no-op): %v", err2)
+	if secondStopErr != nil {
+		t.Errorf("second stop should succeed (no-op): %v", secondStopErr)
 	}
 }
 
 func TestWorker_RestartNotStarted(t *testing.T) {
-	cfg := WorkerConfig{
+	workerConfig := WorkerConfig{
 		ID:           "test-worker",
 		SocketPath:   "/tmp/test-restart.sock",
 		PythonExec:   "python3",
@@ -141,7 +141,7 @@ func TestWorker_RestartNotStarted(t *testing.T) {
 		StartTimeout: 1 * time.Second,
 	}
 
-	worker := NewWorker(cfg, nil)
+	worker := NewWorker(workerConfig, nil)
 	ctx := context.Background()
 
 	err := worker.Restart(ctx)
@@ -151,8 +151,8 @@ func TestWorker_RestartNotStarted(t *testing.T) {
 	}
 }
 
-func writeTestFile(path, content string) error {
-	return os.WriteFile(path, []byte(content), 0o644)
+func writeWorkerScript(scriptPath, source string) error {
+	return os.WriteFile(scriptPath, []byte(source), 0o644)
 }
 
 func absPath(path string) (string, error) {

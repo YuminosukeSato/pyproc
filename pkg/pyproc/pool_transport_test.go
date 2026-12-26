@@ -9,7 +9,7 @@ import (
 func TestPoolWithTransport_StartShutdown(t *testing.T) {
 	requireUnixSocket(t)
 
-	opts := PoolOptions{
+	poolOptions := PoolOptions{
 		Config: PoolConfig{
 			Workers:        1,
 			MaxInFlight:    5,
@@ -22,7 +22,7 @@ func TestPoolWithTransport_StartShutdown(t *testing.T) {
 		},
 	}
 
-	pool, err := NewPoolWithTransport(opts, nil)
+	pool, err := NewPoolWithTransport(poolOptions, nil)
 	if err != nil {
 		t.Fatalf("failed to create pool: %v", err)
 	}
@@ -51,7 +51,7 @@ func TestPoolWithTransport_StartShutdown(t *testing.T) {
 func TestPoolWithTransport_Call(t *testing.T) {
 	requireUnixSocket(t)
 
-	opts := PoolOptions{
+	poolOptions := PoolOptions{
 		Config: PoolConfig{Workers: 1, MaxInFlight: 5},
 		WorkerConfig: WorkerConfig{
 			SocketPath:   "/tmp/test-pool-transport-call.sock",
@@ -60,7 +60,7 @@ func TestPoolWithTransport_Call(t *testing.T) {
 		},
 	}
 
-	pool, err := NewPoolWithTransport(opts, nil)
+	pool, err := NewPoolWithTransport(poolOptions, nil)
 	if err != nil {
 		t.Fatalf("failed to create pool: %v", err)
 	}
@@ -73,8 +73,8 @@ func TestPoolWithTransport_Call(t *testing.T) {
 
 	time.Sleep(100 * time.Millisecond)
 
-	var output map[string]interface{}
-	err = pool.Call(ctx, "predict", map[string]interface{}{"value": 10}, &output)
+	var predictOutput map[string]interface{}
+	err = pool.Call(ctx, "predict", map[string]interface{}{"value": 10}, &predictOutput)
 	if err != nil {
 		t.Fatalf("Call failed: %v", err)
 	}
@@ -83,7 +83,7 @@ func TestPoolWithTransport_Call(t *testing.T) {
 func TestPoolWithTransport_CallAfterShutdown(t *testing.T) {
 	requireUnixSocket(t)
 
-	opts := PoolOptions{
+	poolOptions := PoolOptions{
 		Config: PoolConfig{Workers: 1, MaxInFlight: 5},
 		WorkerConfig: WorkerConfig{
 			SocketPath:   "/tmp/test-pool-transport-shutdown.sock",
@@ -92,7 +92,7 @@ func TestPoolWithTransport_CallAfterShutdown(t *testing.T) {
 		},
 	}
 
-	pool, err := NewPoolWithTransport(opts, nil)
+	pool, err := NewPoolWithTransport(poolOptions, nil)
 	if err != nil {
 		t.Fatalf("failed to create pool: %v", err)
 	}
@@ -106,8 +106,8 @@ func TestPoolWithTransport_CallAfterShutdown(t *testing.T) {
 
 	_ = pool.Shutdown(ctx)
 
-	var output map[string]interface{}
-	err = pool.Call(ctx, "predict", map[string]interface{}{"value": 10}, &output)
+	var predictOutput map[string]interface{}
+	err = pool.Call(ctx, "predict", map[string]interface{}{"value": 10}, &predictOutput)
 	if err == nil {
 		t.Error("expected error when calling after shutdown")
 	}
@@ -133,7 +133,7 @@ func TestTransportPool_EmptyConfigs(t *testing.T) {
 func TestTransportPool_Health(t *testing.T) {
 	requireUnixSocket(t)
 
-	opts := PoolOptions{
+	poolOptions := PoolOptions{
 		Config: PoolConfig{Workers: 1, MaxInFlight: 5},
 		WorkerConfig: WorkerConfig{
 			SocketPath:   "/tmp/test-transport-pool-health.sock",
@@ -142,7 +142,7 @@ func TestTransportPool_Health(t *testing.T) {
 		},
 	}
 
-	pool, err := NewPoolWithTransport(opts, nil)
+	pool, err := NewPoolWithTransport(poolOptions, nil)
 	if err != nil {
 		t.Fatalf("failed to create pool: %v", err)
 	}
@@ -153,11 +153,11 @@ func TestTransportPool_Health(t *testing.T) {
 	}
 	defer func() { _ = pool.Shutdown(ctx) }()
 
-	healthy, total := pool.transportPool.Health()
-	if total != 1 {
-		t.Errorf("expected 1 total transport, got %d", total)
+	healthyTransports, totalTransports := pool.transportPool.Health()
+	if totalTransports != 1 {
+		t.Errorf("expected 1 total transport, got %d", totalTransports)
 	}
-	if healthy < 0 || healthy > total {
-		t.Errorf("healthy count %d out of range [0, %d]", healthy, total)
+	if healthyTransports < 0 || healthyTransports > totalTransports {
+		t.Errorf("healthy count %d out of range [0, %d]", healthyTransports, totalTransports)
 	}
 }

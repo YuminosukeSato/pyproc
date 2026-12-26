@@ -9,23 +9,23 @@ import (
 	"time"
 )
 
-func newShortSocketPath(t *testing.T, id string) string {
+func newShortSocketPath(t *testing.T, socketName string) string {
 	t.Helper()
-	tmpDir := filepath.Join("/tmp", "pyproc")
-	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+	socketDir := filepath.Join("/tmp", "pyproc")
+	if err := os.MkdirAll(socketDir, 0o755); err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
 	}
-	return filepath.Join(tmpDir, id)
+	return filepath.Join(socketDir, socketName)
 }
 
-func newPoolForTests(t *testing.T, id string) *Pool {
+func newTypedCallTestPool(t *testing.T, socketName string) *Pool {
 	t.Helper()
 	requireUnixSocket(t)
 
-	opts := PoolOptions{
+	poolOptions := PoolOptions{
 		Config: PoolConfig{Workers: 1, MaxInFlight: 2},
 		WorkerConfig: WorkerConfig{
-			SocketPath:   newShortSocketPath(t, id),
+			SocketPath:   newShortSocketPath(t, socketName),
 			PythonExec:   "python3",
 			WorkerScript: "../../examples/basic/worker.py",
 			StartTimeout: 5 * time.Second,
@@ -33,7 +33,7 @@ func newPoolForTests(t *testing.T, id string) *Pool {
 	}
 
 	logger := NewLogger(LoggingConfig{Level: "error"})
-	pool, err := NewPool(opts, logger)
+	pool, err := NewPool(poolOptions, logger)
 	if err != nil {
 		t.Fatalf("failed to create pool: %v", err)
 	}
@@ -41,9 +41,9 @@ func newPoolForTests(t *testing.T, id string) *Pool {
 }
 
 func TestCallTypedErrorOnUnstartedPool(t *testing.T) {
-	pool := newPoolForTests(t, "typed-no-start")
-	input := PredictRequest{Value: 1}
-	_, err := CallTyped[PredictRequest, PredictResponse](context.Background(), pool, "predict", input)
+	pool := newTypedCallTestPool(t, "typed-no-start")
+	predictInput := PredictRequest{Value: 1}
+	_, err := CallTyped[PredictRequest, PredictResponse](context.Background(), pool, "predict", predictInput)
 	if err == nil {
 		t.Fatal("expected error from CallTyped on unstarted pool")
 	}
@@ -52,7 +52,7 @@ func TestCallTypedErrorOnUnstartedPool(t *testing.T) {
 func TestCallTypedWithTransportErrorOnUnstartedPool(t *testing.T) {
 	requireUnixSocket(t)
 
-	opts := PoolOptions{
+	poolOptions := PoolOptions{
 		Config: PoolConfig{Workers: 1, MaxInFlight: 1},
 		WorkerConfig: WorkerConfig{
 			SocketPath:   newShortSocketPath(t, "typed-transport-no-start"),
@@ -61,7 +61,7 @@ func TestCallTypedWithTransportErrorOnUnstartedPool(t *testing.T) {
 		},
 	}
 	logger := NewLogger(LoggingConfig{Level: "error"})
-	pool, err := NewPoolWithTransport(opts, logger)
+	pool, err := NewPoolWithTransport(poolOptions, logger)
 	if err != nil {
 		t.Fatalf("failed to create pool with transport: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestCallTypedWithTransportErrorOnUnstartedPool(t *testing.T) {
 }
 
 func TestTypedPoolLifecycleAndHealth(t *testing.T) {
-	pool := newPoolForTests(t, "typed-pool-lifecycle")
+	pool := newTypedCallTestPool(t, "typed-pool-lifecycle")
 	typedPool := NewTypedPool[PredictRequest, PredictResponse](pool)
 
 	ctx := context.Background()
@@ -89,45 +89,45 @@ func TestTypedPoolLifecycleAndHealth(t *testing.T) {
 		t.Fatal("expected total workers to be > 0")
 	}
 
-	output, err := typedPool.Call(ctx, "predict", PredictRequest{Value: 2})
+	predictOutput, err := typedPool.Call(ctx, "predict", PredictRequest{Value: 2})
 	if err != nil {
 		t.Fatalf("typed pool call failed: %v", err)
 	}
-	if output.Result != 4 {
-		t.Fatalf("unexpected result: %v", output.Result)
+	if predictOutput.Result != 4 {
+		t.Fatalf("unexpected result: %v", predictOutput.Result)
 	}
 }
 
 func TestTypedWorkerClientBatchCallEmpty(t *testing.T) {
-	client := NewTypedWorkerClient[PredictRequest, PredictResponse](nil, "predict")
-	results, errs := client.BatchCall(context.Background(), nil)
-	if len(results) != 0 || len(errs) != 0 {
-		t.Fatalf("expected empty results, got %d results and %d errors", len(results), len(errs))
+	predictClient := NewTypedWorkerClient[PredictRequest, PredictResponse](nil, "predict")
+	batchResults, callErrors := predictClient.BatchCall(context.Background(), nil)
+	if len(batchResults) != 0 || len(callErrors) != 0 {
+		t.Fatalf("expected empty results, got %d results and %d errors", len(batchResults), len(callErrors))
 	}
 }
 
 func TestTypedWorkerClientBatchCallSuccess(t *testing.T) {
-	pool := newPoolForTests(t, "typed-batch-success")
+	pool := newTypedCallTestPool(t, "typed-batch-success")
 	ctx := context.Background()
 	if err := pool.Start(ctx); err != nil {
 		t.Fatalf("pool start failed: %v", err)
 	}
 	t.Cleanup(func() { _ = pool.Shutdown(ctx) })
 
-	client := NewTypedWorkerClient[PredictRequest, PredictResponse](pool, "predict")
-	inputs := []PredictRequest{{Value: 1}}
-	results, errs := client.BatchCall(ctx, inputs)
+	predictClient := NewTypedWorkerClient[PredictRequest, PredictResponse](pool, "predict")
+	batchInputs := []PredictRequest{{Value: 1}}
+	batchResults, callErrors := predictClient.BatchCall(ctx, batchInputs)
 
-	if len(results) != len(inputs) || len(errs) != len(inputs) {
-		t.Fatalf("unexpected batch sizes: results=%d errors=%d", len(results), len(errs))
+	if len(batchResults) != len(batchInputs) || len(callErrors) != len(batchInputs) {
+		t.Fatalf("unexpected batch sizes: results=%d errors=%d", len(batchResults), len(callErrors))
 	}
-	for i := range inputs {
-		if errs[i] != nil {
-			t.Fatalf("unexpected error at index %d: %v", i, errs[i])
+	for inputIndex := range batchInputs {
+		if callErrors[inputIndex] != nil {
+			t.Fatalf("unexpected error at index %d: %v", inputIndex, callErrors[inputIndex])
 		}
 	}
-	if results[0].Result != 2 {
-		t.Fatalf("unexpected results: %+v", results)
+	if batchResults[0].Result != 2 {
+		t.Fatalf("unexpected results: %+v", batchResults)
 	}
 }
 

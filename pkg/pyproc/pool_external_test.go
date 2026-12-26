@@ -8,48 +8,48 @@ import (
 	"time"
 )
 
-// startTestSocket creates a temporary Unix socket listener for external pool tests.
-func startTestSocket(t *testing.T) (net.Listener, string) {
+// startExternalPoolListener creates a temporary Unix socket listener for external pool tests.
+func startExternalPoolListener(t *testing.T) (net.Listener, string) {
 	t.Helper()
-	baseDir := filepath.Join(os.TempDir(), "pyproc")
-	if err := os.MkdirAll(baseDir, 0755); err != nil {
+	socketDir := filepath.Join(os.TempDir(), "pyproc")
+	if err := os.MkdirAll(socketDir, 0755); err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
 	}
-	f, err := os.CreateTemp(baseDir, "pyproc-ext-pool-*.sock")
+	placeholder, err := os.CreateTemp(socketDir, "pyproc-ext-pool-*.sock")
 	if err != nil {
 		t.Fatalf("failed to create temp file: %v", err)
 	}
-	sockPath := f.Name()
-	_ = f.Close()
-	_ = os.Remove(sockPath)
+	socketPath := placeholder.Name()
+	_ = placeholder.Close()
+	_ = os.Remove(socketPath)
 
-	ln, err := net.Listen("unix", sockPath)
+	listener, err := net.Listen("unix", socketPath)
 	if err != nil {
 		t.Fatalf("failed to create test unix listener: %v", err)
 	}
 	t.Cleanup(func() {
-		_ = ln.Close()
-		_ = os.Remove(sockPath)
+		_ = listener.Close()
+		_ = os.Remove(socketPath)
 	})
 	go func() {
 		for {
-			conn, err := ln.Accept()
+			conn, err := listener.Accept()
 			if err != nil {
 				return
 			}
 			_ = conn.Close()
 		}
 	}()
-	return ln, sockPath
+	return listener, socketPath
 }
 
 func TestNewPool_ExternalMode(t *testing.T) {
-	_, sock1 := startTestSocket(t)
-	_, sock2 := startTestSocket(t)
+	_, firstSocketPath := startExternalPoolListener(t)
+	_, secondSocketPath := startExternalPoolListener(t)
 
 	pool, err := NewPool(PoolOptions{
 		ExternalMode:        true,
-		ExternalSocketPaths: []string{sock1, sock2},
+		ExternalSocketPaths: []string{firstSocketPath, secondSocketPath},
 	}, nil)
 	if err != nil {
 		t.Fatalf("NewPool with ExternalMode failed: %v", err)
@@ -59,13 +59,13 @@ func TestNewPool_ExternalMode(t *testing.T) {
 	}
 
 	// Verify workers are ExternalWorker instances
-	for i, pw := range pool.workers {
-		ew, ok := pw.worker.(*ExternalWorker)
+	for workerIndex, pooledWorker := range pool.workers {
+		externalWorker, ok := pooledWorker.handle.(*ExternalWorker)
 		if !ok {
-			t.Fatalf("worker %d is not ExternalWorker", i)
+			t.Fatalf("worker %d is not ExternalWorker", workerIndex)
 		}
-		if ew.GetSocketPath() != pool.opts.ExternalSocketPaths[i] {
-			t.Errorf("worker %d socket mismatch: got %q", i, ew.GetSocketPath())
+		if externalWorker.GetSocketPath() != pool.opts.ExternalSocketPaths[workerIndex] {
+			t.Errorf("worker %d socket mismatch: got %q", workerIndex, externalWorker.GetSocketPath())
 		}
 	}
 }
@@ -90,11 +90,11 @@ func TestNewPool_ExternalMode_NilPaths(t *testing.T) {
 }
 
 func TestNewPool_ExternalMode_DefaultMaxInFlight(t *testing.T) {
-	_, sock := startTestSocket(t)
+	_, socketPath := startExternalPoolListener(t)
 
 	pool, err := NewPool(PoolOptions{
 		ExternalMode:        true,
-		ExternalSocketPaths: []string{sock},
+		ExternalSocketPaths: []string{socketPath},
 	}, nil)
 	if err != nil {
 		t.Fatalf("NewPool failed: %v", err)
@@ -105,11 +105,11 @@ func TestNewPool_ExternalMode_DefaultMaxInFlight(t *testing.T) {
 }
 
 func TestNewPool_ExternalMode_DefaultHealthInterval(t *testing.T) {
-	_, sock := startTestSocket(t)
+	_, socketPath := startExternalPoolListener(t)
 
 	pool, err := NewPool(PoolOptions{
 		ExternalMode:        true,
-		ExternalSocketPaths: []string{sock},
+		ExternalSocketPaths: []string{socketPath},
 	}, nil)
 	if err != nil {
 		t.Fatalf("NewPool failed: %v", err)
@@ -120,13 +120,13 @@ func TestNewPool_ExternalMode_DefaultHealthInterval(t *testing.T) {
 }
 
 func TestNewPool_ExternalMode_WorkersCountMatchesPaths(t *testing.T) {
-	_, s1 := startTestSocket(t)
-	_, s2 := startTestSocket(t)
-	_, s3 := startTestSocket(t)
+	_, firstSocketPath := startExternalPoolListener(t)
+	_, secondSocketPath := startExternalPoolListener(t)
+	_, thirdSocketPath := startExternalPoolListener(t)
 
 	pool, err := NewPool(PoolOptions{
 		ExternalMode:        true,
-		ExternalSocketPaths: []string{s1, s2, s3},
+		ExternalSocketPaths: []string{firstSocketPath, secondSocketPath, thirdSocketPath},
 	}, nil)
 	if err != nil {
 		t.Fatalf("NewPool failed: %v", err)

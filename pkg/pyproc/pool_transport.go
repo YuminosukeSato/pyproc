@@ -13,10 +13,10 @@ import (
 
 // TransportPool manages a pool of transports for load balancing
 type TransportPool struct {
-	transports []Transport
-	nextIdx    atomic.Uint64
-	logger     *Logger
-	mu         sync.RWMutex
+	transports         []Transport
+	nextTransportIndex atomic.Uint64
+	logger             *Logger
+	transportsMu       sync.RWMutex
 }
 
 // NewTransportPool creates a new transport pool
@@ -30,14 +30,14 @@ func NewTransportPool(configs []TransportConfig, logger *Logger) (*TransportPool
 		logger:     logger,
 	}
 
-	for i, config := range configs {
+	for transportIndex, config := range configs {
 		transport, err := NewTransport(config, logger)
 		if err != nil {
 			// Clean up already created transports
-			for _, t := range pool.transports {
-				_ = t.Close()
+			for _, createdTransport := range pool.transports {
+				_ = createdTransport.Close()
 			}
-			return nil, fmt.Errorf("failed to create transport %d: %w", i, err)
+			return nil, fmt.Errorf("failed to create transport %d: %w", transportIndex, err)
 		}
 		pool.transports = append(pool.transports, transport)
 	}
@@ -47,26 +47,26 @@ func NewTransportPool(configs []TransportConfig, logger *Logger) (*TransportPool
 
 // Call selects a transport and makes a call
 func (p *TransportPool) Call(ctx context.Context, req *protocol.Request) (*protocol.Response, error) {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
+	p.transportsMu.RLock()
+	defer p.transportsMu.RUnlock()
 
 	if len(p.transports) == 0 {
 		return nil, errors.New("no transports available")
 	}
 
 	// Try round-robin with fallback
-	startIdx := p.nextIdx.Add(1) - 1
-	for i := 0; i < len(p.transports); i++ {
-		idx := (startIdx + uint64(i)) % uint64(len(p.transports))
-		transport := p.transports[idx]
+	startIndex := p.nextTransportIndex.Add(1) - 1
+	for offset := 0; offset < len(p.transports); offset++ {
+		transportIndex := (startIndex + uint64(offset)) % uint64(len(p.transports))
+		transport := p.transports[transportIndex]
 
 		if transport.IsHealthy() {
-			resp, err := transport.Call(ctx, req)
+			response, err := transport.Call(ctx, req)
 			if err == nil {
-				return resp, nil
+				return response, nil
 			}
 			p.logger.Warn("transport call failed, trying next",
-				"index", idx,
+				"index", transportIndex,
 				"error", err)
 		}
 	}
@@ -76,28 +76,28 @@ func (p *TransportPool) Call(ctx context.Context, req *protocol.Request) (*proto
 
 // Close closes all transports in the pool
 func (p *TransportPool) Close() error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.transportsMu.Lock()
+	defer p.transportsMu.Unlock()
 
-	var errs []error
-	for i, transport := range p.transports {
+	var closeErrors []error
+	for transportIndex, transport := range p.transports {
 		if err := transport.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("transport %d: %w", i, err))
+			closeErrors = append(closeErrors, fmt.Errorf("transport %d: %w", transportIndex, err))
 		}
 	}
 
 	p.transports = nil
 
-	if len(errs) > 0 {
-		return fmt.Errorf("failed to close transports: %v", errs)
+	if len(closeErrors) > 0 {
+		return fmt.Errorf("failed to close transports: %v", closeErrors)
 	}
 	return nil
 }
 
 // Health returns the health status of the pool
 func (p *TransportPool) Health() (healthy, total int) {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
+	p.transportsMu.RLock()
+	defer p.transportsMu.RUnlock()
 
 	total = len(p.transports)
 	for _, transport := range p.transports {
@@ -110,20 +110,20 @@ func (p *TransportPool) Health() (healthy, total int) {
 
 // PoolWithTransport updates the Pool to use Transport interface
 type PoolWithTransport struct {
-	opts          PoolOptions
-	logger        *Logger
-	transportPool *TransportPool
-	workers       []*Worker // Still manage worker processes
-	shutdown      atomic.Bool
-	wg            sync.WaitGroup
+	opts            PoolOptions
+	logger          *Logger
+	transportPool   *TransportPool
+	workers         []*Worker // Still manage worker processes
+	shutdown        atomic.Bool
+	healthMonitorWG sync.WaitGroup
 
 	// Backpressure control
-	semaphore chan struct{}
+	poolSlots chan struct{}
 
 	// Health monitoring
-	healthMu     sync.RWMutex
-	healthStatus HealthStatus
-	healthCancel context.CancelFunc
+	healthMu          sync.RWMutex
+	healthStatus      HealthStatus
+	stopHealthMonitor context.CancelFunc
 }
 
 // NewPoolWithTransport creates a new pool using the Transport interface
@@ -149,21 +149,21 @@ func NewPoolWithTransport(opts PoolOptions, logger *Logger) (*PoolWithTransport,
 		opts:      opts,
 		logger:    logger,
 		workers:   make([]*Worker, opts.Config.Workers),
-		semaphore: make(chan struct{}, opts.Config.MaxInFlight),
+		poolSlots: make(chan struct{}, opts.Config.MaxInFlight),
 	}
 
 	// Create workers (they still manage the Python processes)
-	for i := 0; i < opts.Config.Workers; i++ {
-		workerCfg := opts.WorkerConfig
-		workerCfg.ID = fmt.Sprintf("worker-%d", i)
-		workerCfg.SocketPath = fmt.Sprintf("%s-%d", opts.WorkerConfig.SocketPath, i)
-		if workerCfg.StartTimeout == 0 {
-			workerCfg.StartTimeout = 5 * time.Second
+	for workerIndex := 0; workerIndex < opts.Config.Workers; workerIndex++ {
+		workerConfig := opts.WorkerConfig
+		workerConfig.ID = fmt.Sprintf("worker-%d", workerIndex)
+		workerConfig.SocketPath = fmt.Sprintf("%s-%d", opts.WorkerConfig.SocketPath, workerIndex)
+		if workerConfig.StartTimeout == 0 {
+			workerConfig.StartTimeout = 5 * time.Second
 		}
 		// Security configuration will be handled in WorkerConfig directly
 
-		worker := NewWorker(workerCfg, logger)
-		pool.workers[i] = worker
+		worker := NewWorker(workerConfig, logger)
+		pool.workers[workerIndex] = worker
 	}
 
 	return pool, nil
@@ -174,13 +174,13 @@ func (p *PoolWithTransport) Start(ctx context.Context) error {
 	p.logger.Info("starting worker pool with transports", "workers", p.opts.Config.Workers)
 
 	// Start all workers
-	for i, worker := range p.workers {
+	for workerIndex, worker := range p.workers {
 		if err := worker.Start(ctx); err != nil {
 			// Stop already started workers
-			for j := 0; j < i; j++ {
-				_ = p.workers[j].Stop()
+			for startedIndex := 0; startedIndex < workerIndex; startedIndex++ {
+				_ = p.workers[startedIndex].Stop()
 			}
-			return fmt.Errorf("failed to start worker %d: %w", i, err)
+			return fmt.Errorf("failed to start worker %d: %w", workerIndex, err)
 		}
 	}
 
@@ -188,9 +188,9 @@ func (p *PoolWithTransport) Start(ctx context.Context) error {
 	time.Sleep(100 * time.Millisecond)
 
 	// Create transport configurations for each worker
-	configs := make([]TransportConfig, len(p.workers))
-	for i, worker := range p.workers {
-		configs[i] = TransportConfig{
+	transportConfigs := make([]TransportConfig, len(p.workers))
+	for workerIndex, worker := range p.workers {
+		transportConfigs[workerIndex] = TransportConfig{
 			Type:    "uds",
 			Address: worker.GetSocketPath(),
 			Options: map[string]interface{}{
@@ -202,7 +202,7 @@ func (p *PoolWithTransport) Start(ctx context.Context) error {
 	}
 
 	// Create transport pool
-	transportPool, err := NewTransportPool(configs, p.logger)
+	transportPool, err := NewTransportPool(transportConfigs, p.logger)
 	if err != nil {
 		// Stop all workers if transport creation fails
 		for _, worker := range p.workers {
@@ -213,9 +213,9 @@ func (p *PoolWithTransport) Start(ctx context.Context) error {
 	p.transportPool = transportPool
 
 	// Start health monitoring
-	healthCtx, cancel := context.WithCancel(context.Background())
-	p.healthCancel = cancel
-	p.wg.Add(1)
+	healthCtx, stopMonitor := context.WithCancel(context.Background())
+	p.stopHealthMonitor = stopMonitor
+	p.healthMonitorWG.Add(1)
 	go p.healthMonitor(healthCtx)
 
 	// Initial health check
@@ -230,31 +230,31 @@ func (p *PoolWithTransport) Call(ctx context.Context, method string, input inter
 		return errors.New("pool is shut down")
 	}
 
-	// Acquire semaphore for backpressure
+	// Reserve a pool-wide call slot.
 	select {
-	case p.semaphore <- struct{}{}:
-		defer func() { <-p.semaphore }()
+	case p.poolSlots <- struct{}{}:
+		defer func() { <-p.poolSlots }()
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 
 	// Create request
-	req, err := protocol.NewRequest(0, method, input)
+	request, err := protocol.NewRequest(0, method, input)
 	if err != nil {
 		return fmt.Errorf("failed to create request: %w", err)
 	}
 
 	// Call through transport pool
-	resp, err := p.transportPool.Call(ctx, req)
+	response, err := p.transportPool.Call(ctx, request)
 	if err != nil {
 		return fmt.Errorf("transport call failed: %w", err)
 	}
 
-	if !resp.OK {
-		return resp.Error()
+	if !response.OK {
+		return response.Error()
 	}
 
-	return resp.UnmarshalBody(output)
+	return response.UnmarshalBody(output)
 }
 
 // Shutdown gracefully shuts down the pool
@@ -266,8 +266,8 @@ func (p *PoolWithTransport) Shutdown(_ context.Context) error {
 	p.logger.Info("shutting down worker pool with transports")
 
 	// Cancel health monitoring
-	if p.healthCancel != nil {
-		p.healthCancel()
+	if p.stopHealthMonitor != nil {
+		p.stopHealthMonitor()
 	}
 
 	// Close transport pool
@@ -278,18 +278,18 @@ func (p *PoolWithTransport) Shutdown(_ context.Context) error {
 	}
 
 	// Stop all workers
-	var errs []error
-	for i, worker := range p.workers {
+	var workerStopErrors []error
+	for workerIndex, worker := range p.workers {
 		if err := worker.Stop(); err != nil {
-			errs = append(errs, fmt.Errorf("worker %d: %w", i, err))
+			workerStopErrors = append(workerStopErrors, fmt.Errorf("worker %d: %w", workerIndex, err))
 		}
 	}
 
-	// Wait for goroutines
-	p.wg.Wait()
+	// Wait for the health monitor to exit.
+	p.healthMonitorWG.Wait()
 
-	if len(errs) > 0 {
-		return fmt.Errorf("shutdown errors: %v", errs)
+	if len(workerStopErrors) > 0 {
+		return fmt.Errorf("shutdown errors: %v", workerStopErrors)
 	}
 
 	p.logger.Info("worker pool with transports shut down successfully")
@@ -298,16 +298,16 @@ func (p *PoolWithTransport) Shutdown(_ context.Context) error {
 
 // healthMonitor periodically checks worker health
 func (p *PoolWithTransport) healthMonitor(ctx context.Context) {
-	defer p.wg.Done()
+	defer p.healthMonitorWG.Done()
 
-	ticker := time.NewTicker(p.opts.Config.HealthInterval)
-	defer ticker.Stop()
+	healthTicker := time.NewTicker(p.opts.Config.HealthInterval)
+	defer healthTicker.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-healthTicker.C:
 			p.updateHealthStatus()
 		}
 	}
@@ -315,19 +315,19 @@ func (p *PoolWithTransport) healthMonitor(ctx context.Context) {
 
 // updateHealthStatus updates the health status
 func (p *PoolWithTransport) updateHealthStatus() {
-	healthy, total := p.transportPool.Health()
+	healthyTransports, totalTransports := p.transportPool.Health()
 
 	p.healthMu.Lock()
 	p.healthStatus = HealthStatus{
-		TotalWorkers:   total,
-		HealthyWorkers: healthy,
+		TotalWorkers:   totalTransports,
+		HealthyWorkers: healthyTransports,
 		LastCheck:      time.Now(),
 	}
 	p.healthMu.Unlock()
 
-	if healthy < total {
+	if healthyTransports < totalTransports {
 		p.logger.Warn("some transports are unhealthy",
-			"healthy", healthy, "total", total)
+			"healthy", healthyTransports, "total", totalTransports)
 	}
 }
 

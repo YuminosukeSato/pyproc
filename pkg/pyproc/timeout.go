@@ -51,60 +51,60 @@ func newTimeoutError(kind TimeoutKind, timeout time.Duration, cause error) *Time
 	}
 }
 
-func timeoutDuration(start, deadline time.Time) time.Duration {
+func timeoutDuration(callStartedAt, deadline time.Time) time.Duration {
 	if deadline.IsZero() {
 		return 0
 	}
-	d := deadline.Sub(start)
-	if d < 0 {
+	timeUntilDeadline := deadline.Sub(callStartedAt)
+	if timeUntilDeadline < 0 {
 		return 0
 	}
-	return d
+	return timeUntilDeadline
 }
 
 // effectiveDeadline returns the earliest deadline based on context, per-call, and transport defaults.
 // The returned kind indicates which source won.
-func effectiveDeadline(ctx context.Context, start time.Time, perCall *time.Duration, transportDefault time.Duration) (time.Time, TimeoutKind, bool) {
+func effectiveDeadline(ctx context.Context, callStartedAt time.Time, perCallTimeout *time.Duration, transportTimeout time.Duration) (time.Time, TimeoutKind, bool) {
 	var (
-		deadline time.Time
-		kind     TimeoutKind
-		ok       bool
+		earliestDeadline time.Time
+		source           TimeoutKind
+		hasDeadline      bool
 	)
 
-	if ctxDeadline, hasCtx := ctx.Deadline(); hasCtx {
-		deadline = ctxDeadline
-		kind = TimeoutKindContext
-		ok = true
+	if ctxDeadline, hasCtxDeadline := ctx.Deadline(); hasCtxDeadline {
+		earliestDeadline = ctxDeadline
+		source = TimeoutKindContext
+		hasDeadline = true
 	}
 
-	if perCall != nil {
-		perDeadline := start.Add(*perCall)
-		if !ok || perDeadline.Before(deadline) {
-			deadline = perDeadline
-			kind = TimeoutKindPerCall
-			ok = true
+	if perCallTimeout != nil {
+		perCallDeadline := callStartedAt.Add(*perCallTimeout)
+		if !hasDeadline || perCallDeadline.Before(earliestDeadline) {
+			earliestDeadline = perCallDeadline
+			source = TimeoutKindPerCall
+			hasDeadline = true
 		}
 	}
 
-	if transportDefault > 0 {
-		transportDeadline := start.Add(transportDefault)
-		if !ok || transportDeadline.Before(deadline) {
-			deadline = transportDeadline
-			kind = TimeoutKindTransport
-			ok = true
+	if transportTimeout > 0 {
+		transportDeadline := callStartedAt.Add(transportTimeout)
+		if !hasDeadline || transportDeadline.Before(earliestDeadline) {
+			earliestDeadline = transportDeadline
+			source = TimeoutKindTransport
+			hasDeadline = true
 		}
 	}
 
-	return deadline, kind, ok
+	return earliestDeadline, source, hasDeadline
 }
 
-func timeoutErrorForContext(ctx context.Context, start time.Time) error {
+func timeoutErrorForContext(ctx context.Context, callStartedAt time.Time) error {
 	if ctx.Err() != context.DeadlineExceeded {
 		return ctx.Err()
 	}
-	deadline, ok := ctx.Deadline()
-	if !ok {
+	deadline, hasDeadline := ctx.Deadline()
+	if !hasDeadline {
 		return newTimeoutError(TimeoutKindContext, 0, context.DeadlineExceeded)
 	}
-	return newTimeoutError(TimeoutKindContext, timeoutDuration(start, deadline), context.DeadlineExceeded)
+	return newTimeoutError(TimeoutKindContext, timeoutDuration(callStartedAt, deadline), context.DeadlineExceeded)
 }

@@ -8,26 +8,26 @@ import (
 )
 
 func TestNewPool_ZeroWorkers(t *testing.T) {
-	opts := PoolOptions{
+	poolOptions := PoolOptions{
 		Config: PoolConfig{
 			Workers: 0,
 		},
 	}
 
-	_, err := NewPool(opts, nil)
+	_, err := NewPool(poolOptions, nil)
 	if err == nil {
 		t.Error("expected error for zero workers")
 	}
 }
 
 func TestNewPool_NegativeWorkers(t *testing.T) {
-	opts := PoolOptions{
+	poolOptions := PoolOptions{
 		Config: PoolConfig{
 			Workers: -1,
 		},
 	}
 
-	_, err := NewPool(opts, nil)
+	_, err := NewPool(poolOptions, nil)
 	if err == nil {
 		t.Error("expected error for negative workers")
 	}
@@ -35,7 +35,7 @@ func TestNewPool_NegativeWorkers(t *testing.T) {
 
 func TestPoolCall_AfterShutdown(t *testing.T) {
 	requireUnixSocket(t)
-	opts := PoolOptions{
+	poolOptions := PoolOptions{
 		Config: PoolConfig{
 			Workers:     1,
 			MaxInFlight: 5,
@@ -48,7 +48,7 @@ func TestPoolCall_AfterShutdown(t *testing.T) {
 		},
 	}
 
-	pool, err := NewPool(opts, nil)
+	pool, err := NewPool(poolOptions, nil)
 	if err != nil {
 		t.Fatalf("NewPool failed: %v", err)
 	}
@@ -60,9 +60,9 @@ func TestPoolCall_AfterShutdown(t *testing.T) {
 
 	_ = pool.Shutdown(ctx)
 
-	input := map[string]int{"value": 42}
-	var output map[string]int
-	err = pool.Call(ctx, "predict", input, &output)
+	predictInput := map[string]int{"value": 42}
+	var predictOutput map[string]int
+	err = pool.Call(ctx, "predict", predictInput, &predictOutput)
 	if err == nil {
 		t.Error("expected error when calling after shutdown")
 	}
@@ -70,7 +70,7 @@ func TestPoolCall_AfterShutdown(t *testing.T) {
 
 func TestPoolCall_ContextCanceled(t *testing.T) {
 	requireUnixSocket(t)
-	opts := PoolOptions{
+	poolOptions := PoolOptions{
 		Config: PoolConfig{
 			Workers:     1,
 			MaxInFlight: 1,
@@ -83,7 +83,7 @@ func TestPoolCall_ContextCanceled(t *testing.T) {
 		},
 	}
 
-	pool, err := NewPool(opts, nil)
+	pool, err := NewPool(poolOptions, nil)
 	if err != nil {
 		t.Fatalf("NewPool failed: %v", err)
 	}
@@ -97,9 +97,9 @@ func TestPoolCall_ContextCanceled(t *testing.T) {
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	input := map[string]int{"value": 42}
-	var output map[string]int
-	err = pool.Call(canceledCtx, "predict", input, &output)
+	predictInput := map[string]int{"value": 42}
+	var predictOutput map[string]int
+	err = pool.Call(canceledCtx, "predict", predictInput, &predictOutput)
 	if err == nil {
 		t.Error("expected error with canceled context")
 	}
@@ -110,7 +110,7 @@ func TestPoolCall_ContextCanceled(t *testing.T) {
 
 func TestPoolShutdown_Double(t *testing.T) {
 	requireUnixSocket(t)
-	opts := PoolOptions{
+	poolOptions := PoolOptions{
 		Config: PoolConfig{
 			Workers:     1,
 			MaxInFlight: 5,
@@ -123,7 +123,7 @@ func TestPoolShutdown_Double(t *testing.T) {
 		},
 	}
 
-	pool, err := NewPool(opts, nil)
+	pool, err := NewPool(poolOptions, nil)
 	if err != nil {
 		t.Fatalf("NewPool failed: %v", err)
 	}
@@ -133,19 +133,19 @@ func TestPoolShutdown_Double(t *testing.T) {
 		t.Fatalf("pool.Start failed: %v", err)
 	}
 
-	err1 := pool.Shutdown(ctx)
-	err2 := pool.Shutdown(ctx)
+	firstShutdownErr := pool.Shutdown(ctx)
+	secondShutdownErr := pool.Shutdown(ctx)
 
-	if err1 != nil {
-		t.Errorf("first shutdown should succeed: %v", err1)
+	if firstShutdownErr != nil {
+		t.Errorf("first shutdown should succeed: %v", firstShutdownErr)
 	}
-	if err2 != nil {
-		t.Errorf("second shutdown should succeed (no-op): %v", err2)
+	if secondShutdownErr != nil {
+		t.Errorf("second shutdown should succeed (no-op): %v", secondShutdownErr)
 	}
 }
 
 func TestPool_DefaultMaxInFlight(t *testing.T) {
-	opts := PoolOptions{
+	poolOptions := PoolOptions{
 		Config: PoolConfig{
 			Workers:     1,
 			MaxInFlight: 0,
@@ -155,7 +155,7 @@ func TestPool_DefaultMaxInFlight(t *testing.T) {
 		},
 	}
 
-	pool, err := NewPool(opts, nil)
+	pool, err := NewPool(poolOptions, nil)
 	if err != nil {
 		t.Fatalf("NewPool failed: %v", err)
 	}
@@ -166,7 +166,7 @@ func TestPool_DefaultMaxInFlight(t *testing.T) {
 }
 
 func TestPool_DefaultMaxInFlightPerWorker(t *testing.T) {
-	opts := PoolOptions{
+	poolOptions := PoolOptions{
 		Config: PoolConfig{
 			Workers:              1,
 			MaxInFlight:          1,
@@ -177,7 +177,7 @@ func TestPool_DefaultMaxInFlightPerWorker(t *testing.T) {
 		},
 	}
 
-	pool, err := NewPool(opts, nil)
+	pool, err := NewPool(poolOptions, nil)
 	if err != nil {
 		t.Fatalf("NewPool failed: %v", err)
 	}
@@ -188,7 +188,7 @@ func TestPool_DefaultMaxInFlightPerWorker(t *testing.T) {
 }
 
 func TestPool_DefaultHealthInterval(t *testing.T) {
-	opts := PoolOptions{
+	poolOptions := PoolOptions{
 		Config: PoolConfig{
 			Workers:        1,
 			HealthInterval: 0,
@@ -198,13 +198,13 @@ func TestPool_DefaultHealthInterval(t *testing.T) {
 		},
 	}
 
-	pool, err := NewPool(opts, nil)
+	pool, err := NewPool(poolOptions, nil)
 	if err != nil {
 		t.Fatalf("NewPool failed: %v", err)
 	}
 
-	expected := 30 * time.Second
-	if pool.opts.Config.HealthInterval != expected {
-		t.Errorf("expected default HealthInterval %v, got %v", expected, pool.opts.Config.HealthInterval)
+	expectedInterval := 30 * time.Second
+	if pool.opts.Config.HealthInterval != expectedInterval {
+		t.Errorf("expected default HealthInterval %v, got %v", expectedInterval, pool.opts.Config.HealthInterval)
 	}
 }
