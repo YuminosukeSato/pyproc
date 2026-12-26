@@ -65,6 +65,7 @@ type timing struct {
 	PID                    int
 	Model                  int
 	StartNS, EndNS, CallNS int64
+	Failure                string `json:",omitempty"`
 }
 
 type sample struct {
@@ -92,8 +93,15 @@ func (s *sample) check(body []byte, f fixture, models int) {
 	}
 	s.IntegrityError = out.ID != s.ID
 	for i, p := range out.Predictions {
-		s.Calls = append(s.Calls, timing{p.PID, p.Model, p.Start, p.End, p.CallNS})
-		if i >= models || !p.matches(call{request{s.ID, f.Input}, i}, f.Version) || !p.correct(f.Expected[i]) {
+		if p.Model == nil || *p.Model != i || i >= models || p.CallNS <= 0 {
+			s.IntegrityError = true
+			continue
+		}
+		s.Calls = append(s.Calls, timing{p.PID, *p.Model, p.Start, p.End, p.CallNS, p.Failure})
+		if p.Failure != "" && out.Fallback != "" && p.ID == s.ID {
+			continue
+		}
+		if !p.matches(call{request{s.ID, f.Input}, i}, f.Version) || !p.correct(f.Expected[i]) {
 			s.IntegrityError = true
 		}
 	}
@@ -209,7 +217,8 @@ func (p *phase) summarize() {
 	p.SuccessMS = percentiles(p.successful)
 	p.DispatchLagMS = percentiles(p.lag)
 	p.LowerBound = p.Outcomes["unsent"]+p.Outcomes["no_response"] > 0
-	p.Invalid = len(p.all) != p.Planned || p.Sent != p.Planned || len(p.DispatchLagMS) == 0 || p.DispatchLagMS[2] > 2
+	p.Invalid = p.IntegrityErrors > 0 || p.Sent == p.Outcomes["no_response"] ||
+		len(p.all) != p.Planned || p.Sent != p.Planned || len(p.DispatchLagMS) == 0 || p.DispatchLagMS[2] > 2
 }
 
 func parsePlan(plan string) ([]phase, error) {
@@ -315,7 +324,7 @@ func run(args []string) error {
 	invalid := false
 	for i := range phases {
 		phases[i].summarize()
-		invalid = invalid || phases[i].Invalid || phases[i].IntegrityErrors > 0 || phases[i].Sent == phases[i].Outcomes["no_response"]
+		invalid = invalid || phases[i].Invalid
 	}
 	report, err := json.MarshalIndent(struct {
 		Version string

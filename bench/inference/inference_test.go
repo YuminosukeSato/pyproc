@@ -51,7 +51,8 @@ func TestCorrectness(t *testing.T) {
 			out := response{ID: s.ID, Top: f.Top2}
 			for i, p := range f.Expected {
 				p.Scores = slices.Clone(p.Scores)
-				p.Model, p.User, p.ID, p.Version = i, 42, s.ID, f.Version
+				p.Model, p.User, p.ID, p.Version = &i, 42, s.ID, f.Version
+				p.PID, p.Start, p.End, p.CallNS = 1, 1, 2, 3
 				out.Predictions = append(out.Predictions, p)
 			}
 			switch tc.change {
@@ -93,7 +94,7 @@ func TestCorrectness(t *testing.T) {
 
 func TestTicketTenantAndLabel(t *testing.T) {
 	q := call{request{ID: "k", Input: input{Tenant: 3, Ticket: 1}}, 1}
-	p := prediction{Tenant: 4, Ticket: 1, ID: "k", Version: "v", Model: 1, Label: "critical", Scores: []float64{1}}
+	p := prediction{Tenant: 4, Ticket: 1, ID: "k", Version: "v", Model: new(1), PID: 1, Start: 1, End: 2, Label: "critical", Scores: []float64{1}}
 	if p.matches(q, "v") || p.correct(prediction{Label: "routine", Scores: p.Scores}) {
 		t.Fatal("mixed tenants or labels")
 	}
@@ -118,7 +119,7 @@ func TestCommonDeadlineAndAdmission(t *testing.T) {
 			return ctx.Err()
 		case <-both:
 		}
-		*p = prediction{ID: q.ID, Model: q.Model, Version: "v", Tenant: 1, Ticket: 1, Label: "ok", Scores: []float64{1}}
+		*p = prediction{ID: q.ID, Model: &q.Model, PID: 1, Start: 1, End: 2, Version: "v", Tenant: 1, Ticket: 1, Label: "ok", Scores: []float64{1}}
 		return nil
 	}
 	post := func() *httptest.ResponseRecorder {
@@ -131,7 +132,7 @@ func TestCommonDeadlineAndAdmission(t *testing.T) {
 		t.Fatalf("parallel calls: %s", w.Body)
 	}
 	a.predict = func(context.Context, call, *prediction) error { return errors.New("test failure") }
-	if !strings.Contains(post().Body.String(), "review") {
+	if res := post().Body.String(); !strings.Contains(res, "review") || strings.Count(res, "call_error") != 2 {
 		t.Fatal("did not mark fallback")
 	}
 	a.active = make(chan struct{})
@@ -167,5 +168,28 @@ func TestBatchRejectsStalePrediction(t *testing.T) {
 	rows := []fixture{{Version: "new", Expected: []prediction{{Scores: []float64{1}}}}}
 	if err := runBatch(t.Context(), a, rows, 1, time.Second); err == nil || !strings.Contains(err.Error(), "integrity") {
 		t.Fatalf("stale history result: %v", err)
+	}
+}
+
+func TestRejectMissingPredictionMetadata(t *testing.T) {
+	f := fixture{Version: "v", Expected: []prediction{{Scores: []float64{1}}}}
+	for _, fields := range []string{"", `"model":null,`, `"model":0,"pid":0,`, `"model":0,"start_ns":4,`, `"model":0,"call_ns":0,`} {
+		s := sample{ID: "a", Status: 200}
+		body := `{"id":"a","predictions":[{"version":"v","id":"a","scores":[1],"pid":5,"start_ns":1,"end_ns":3,"call_ns":9,` + fields + `"label":""}]}`
+		s.check([]byte(body), f, 1)
+		if !s.IntegrityError || s.Outcome == "success" {
+			t.Errorf("accepted %s", body)
+		}
+	}
+}
+
+func TestInvalidPhaseInReport(t *testing.T) {
+	for _, s := range []sample{{SentNS: 1, Outcome: "no_response"}, {SentNS: 1, Outcome: "wrong", IntegrityError: true}} {
+		p := phase{Seconds: 1, Planned: 1, Outcomes: make(map[string]int)}
+		p.record(s)
+		p.summarize()
+		if !p.Invalid {
+			t.Errorf("invalid phase accepted: %+v", p)
+		}
 	}
 }

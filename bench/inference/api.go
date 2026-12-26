@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -35,13 +36,14 @@ type prediction struct {
 	Tenant  int       `json:"tenant,omitempty"`
 	Ticket  int       `json:"ticket,omitempty"`
 	User    int       `json:"user,omitempty"`
-	Model   int       `json:"model"`
+	Model   *int      `json:"model"`
 	Version string    `json:"version,omitempty"`
 	Label   string    `json:"label,omitempty"`
 	Scores  []float64 `json:"scores"`
 	PID     int       `json:"pid,omitempty"`
 	Start   int64     `json:"start_ns,omitempty"`
 	End     int64     `json:"end_ns,omitempty"`
+	Failure string    `json:"failure,omitempty"`
 	CallNS  int64     `json:"call_ns,omitempty"`
 }
 
@@ -62,7 +64,8 @@ type fixture struct {
 
 func (p prediction) matches(q call, version string) bool {
 	return p.ID == q.ID && p.Tenant == q.Input.Tenant && p.Ticket == q.Input.Ticket &&
-		p.User == q.Input.User && p.Version == version && p.Model == q.Model
+		p.User == q.Input.User && p.Version == version && p.Model != nil && *p.Model == q.Model &&
+		p.PID > 0 && p.Start > 0 && p.End >= p.Start && p.Failure == ""
 }
 
 func (p prediction) correct(want prediction) bool {
@@ -135,11 +138,18 @@ func (a api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	wg.Wait()
-	out := response{ID: req.ID}
+	out := response{ID: req.ID, Predictions: ps}
 	w.Header().Set("Content-Type", "application/json")
 	failed := ctx.Err() != nil
 	for i, p := range ps {
 		if errs[i] != nil {
+			reason := "call_error"
+			if errors.Is(errs[i], context.DeadlineExceeded) {
+				reason = "deadline"
+			} else if errors.Is(errs[i], context.Canceled) {
+				reason = "cancelled"
+			}
+			ps[i] = prediction{ID: req.ID, Model: &i, CallNS: p.CallNS, Failure: reason}
 			failed = true
 			continue
 		}
@@ -155,7 +165,6 @@ func (a api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			out.Top = []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
 		}
 	} else {
-		out.Predictions = ps
 		if req.Input.User != 0 {
 			out.Top = rank(req.Input.Items, ps)
 		}
