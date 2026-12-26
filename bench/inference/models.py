@@ -26,7 +26,7 @@ CATEGORIES = (
 PRIORITIES = "routine urgent critical".split()
 
 
-def tickets(ticket_count: int, rng: np.random.Generator) -> list[Data]:
+def generate_tickets(ticket_count: int, rng: np.random.Generator) -> list[Data]:
     """Create new tickets with shared numbers across five tenants."""
     text_lengths = rng.permutation(
         np.resize([512] * 14 + [2048] * 5 + [8192], ticket_count)
@@ -54,9 +54,9 @@ def tickets(ticket_count: int, rng: np.random.Generator) -> list[Data]:
     return ticket_records
 
 
-def train_a(training_size: int, rng: np.random.Generator) -> Data:
+def train_ticket_classifiers(training_size: int, rng: np.random.Generator) -> Data:
     """Fit independent category and urgency pipelines."""
-    training_tickets = tickets(training_size, rng)
+    training_tickets = generate_tickets(training_size, rng)
     models = []
     for label_index in range(2):
         model = make_pipeline(TfidfVectorizer(), LogisticRegression(random_state=42))
@@ -68,7 +68,7 @@ def train_a(training_size: int, rng: np.random.Generator) -> Data:
     return {"models": models, "workload": "A"}
 
 
-def features(
+def join_user_product_features(
     model_bundle: Data, user_indices: np.ndarray, product_indices: np.ndarray
 ) -> np.ndarray:
     """Join 16 user features and 16 product features per candidate."""
@@ -77,7 +77,7 @@ def features(
     )
 
 
-def train_b(training_size: int, rng: np.random.Generator) -> Data:
+def train_product_rankers(training_size: int, rng: np.random.Generator) -> Data:
     """Fit two gradient boosters on synthetic user and product pairs."""
     model_bundle = {
         "users": rng.normal(size=(5000, 16)),
@@ -85,7 +85,7 @@ def train_b(training_size: int, rng: np.random.Generator) -> Data:
         "models": [],
         "workload": "B",
     }
-    pair_features = features(
+    pair_features = join_user_product_features(
         model_bundle,
         rng.integers(5000, size=training_size),
         rng.integers(10000, size=training_size),
@@ -101,7 +101,7 @@ def train_b(training_size: int, rng: np.random.Generator) -> Data:
     return model_bundle
 
 
-def score(model_bundle: Data, model_index: int, model_input: Data) -> Data:
+def score_model(model_bundle: Data, model_index: int, model_input: Data) -> Data:
     """Run one requested model for a ticket or the full candidate batch."""
     model = model_bundle["models"][model_index]
     if model_bundle["workload"] == "A":
@@ -113,15 +113,15 @@ def score(model_bundle: Data, model_index: int, model_input: Data) -> Data:
     product_indices = np.asarray(model_input["items"]) - 1
     user_indices = np.full(product_indices.size, model_input["user"] - 1)
     product_scores = model.predict_proba(
-        features(model_bundle, user_indices, product_indices)
+        join_user_product_features(model_bundle, user_indices, product_indices)
     )[:, 1]
     return {"scores": product_scores.tolist()}
 
 
-def reference(model_bundle: Data, model_input: Data) -> Data:
+def build_reference_case(model_bundle: Data, model_input: Data) -> Data:
     """Compute expected model outputs and both top tens outside the API."""
     predictions = [
-        score(model_bundle, model_index, model_input) for model_index in range(2)
+        score_model(model_bundle, model_index, model_input) for model_index in range(2)
     ]
     fixture = {"input": model_input, "expected": predictions}
     if model_bundle["workload"] == "B":
@@ -137,24 +137,28 @@ def reference(model_bundle: Data, model_input: Data) -> Data:
     return fixture
 
 
-def digest(path: Path) -> str:
+def file_sha256(path: Path) -> str:
     """Compute an artifact fingerprint."""
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def generate(root: Path, workload: str, train: int, size: int, candidates: int) -> None:
+def generate_fixtures(
+    root: Path, workload: str, train: int, size: int, candidates: int
+) -> None:
     """Write a fresh bundle, independent JSONL answers and run metadata."""
     root.mkdir(parents=True, exist_ok=False)
     rng = np.random.default_rng(42)
-    model_bundle = (train_a if workload == "A" else train_b)(train, rng)
+    model_bundle = (
+        train_ticket_classifiers if workload == "A" else train_product_rankers
+    )(train, rng)
     model_path = root / "model.joblib"
     joblib.dump(model_bundle, model_path)
-    model_version = digest(model_path)
+    model_version = file_sha256(model_path)
     rows_path = root / "rows.jsonl"
     reference_ns = 0
     with rows_path.open("w", encoding="utf-8") as rows_file:
         if workload == "A":
-            evaluation_inputs = tickets(size, rng)
+            evaluation_inputs = generate_tickets(size, rng)
         else:
             evaluation_inputs = (
                 {
@@ -168,7 +172,7 @@ def generate(root: Path, workload: str, train: int, size: int, candidates: int) 
         for model_input in evaluation_inputs:
             model_input.pop("labels", None)
             start_ns = perf_counter_ns()
-            fixture = reference(model_bundle, model_input)
+            fixture = build_reference_case(model_bundle, model_input)
             reference_ns += perf_counter_ns() - start_ns
             rows_file.write(
                 json.dumps({**fixture, "version": model_version}, separators=(",", ":"))
@@ -180,7 +184,7 @@ def generate(root: Path, workload: str, train: int, size: int, candidates: int) 
         "size": size,
         "seed": 42,
         "model_sha256": model_version,
-        "rows_sha256": digest(rows_path),
+        "rows_sha256": file_sha256(rows_path),
         "direct_ns": reference_ns,
     }
     (root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
@@ -196,4 +200,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.train < 100 or args.size < 1:
         parser.error("require at least 100 training and one evaluation example")
-    generate(**vars(args))
+    generate_fixtures(**vars(args))

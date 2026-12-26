@@ -8,56 +8,58 @@ import (
 	"time"
 )
 
-// runBatch reads windows of 100 history rows and shares the live adapter.
+// replayHistory reads windows of 100 history rows and shares the live adapter.
 // Each goroutine does a single call at a time, including both models per row.
-func runBatch(ctx context.Context, a api, rows []fixture, slots int, duration time.Duration) error {
-	ctx, cancel := context.WithTimeout(ctx, duration)
+func replayHistory(
+	ctx context.Context, handler inferenceHandler, history []referenceCase, parallelism int, batchDuration time.Duration,
+) error {
+	ctx, cancel := context.WithTimeout(ctx, batchDuration)
 	defer cancel()
-	start := time.Now()
-	completed := 0
+	batchStart := time.Now()
+	completedRows := 0
 	for ctx.Err() == nil {
-		n := min(100, len(rows)-completed%len(rows))
-		errs := make([]error, n)
+		windowSize := min(100, len(history)-completedRows%len(history))
+		rowErrors := make([]error, windowSize)
 		var wg sync.WaitGroup
-		for worker := range slots {
+		for slot := range parallelism {
 			wg.Go(func() {
-				for i := worker; i < n && ctx.Err() == nil; i += slots {
-					index := completed + i
-					f := rows[index%len(rows)]
-					req := request{ID: fmt.Sprintf("history-%d", index), Input: f.Input}
-					item, stop := context.WithTimeout(ctx, 150*time.Millisecond)
-					for m := range a.models {
-						var p prediction
-						q := call{req, m}
-						if err := a.predict(item, q, &p); err != nil {
+				for offset := slot; offset < windowSize && ctx.Err() == nil; offset += parallelism {
+					historyIndex := completedRows + offset
+					reference := history[historyIndex%len(history)]
+					historyReq := inferenceRequest{ID: fmt.Sprintf("history-%d", historyIndex), Input: reference.Input}
+					rowCtx, cancelRow := context.WithTimeout(ctx, 150*time.Millisecond)
+					for modelIndex := range handler.modelCount {
+						var actual prediction
+						modelCall := predictionRequest{historyReq, modelIndex}
+						if err := handler.predict(rowCtx, modelCall, &actual); err != nil {
 							if ctx.Err() == nil {
-								errs[i] = fmt.Errorf("history row %d: %w", index, err)
+								rowErrors[offset] = fmt.Errorf("history row %d: %w", historyIndex, err)
 							}
 							break
 						}
-						if !p.matches(q, f.Version) || !p.correct(f.Expected[m]) {
-							errs[i] = fmt.Errorf("history integrity failure at row %d", index)
+						if !actual.matchesCall(modelCall, reference.Version) || !actual.matchesReference(reference.Expected[modelIndex]) {
+							rowErrors[offset] = fmt.Errorf("history integrity failure at row %d", historyIndex)
 							break
 						}
 					}
-					stop()
-					if errs[i] != nil {
+					cancelRow()
+					if rowErrors[offset] != nil {
 						return
 					}
 				}
 			})
 		}
 		wg.Wait()
-		for _, err := range errs {
+		for _, err := range rowErrors {
 			if err != nil {
 				return err
 			}
 		}
 		if ctx.Err() == nil {
-			completed += n
-			log.Printf("batch completed=%d next=%d elapsed=%s", completed, completed%len(rows), time.Since(start))
+			completedRows += windowSize
+			log.Printf("batch completed=%d next=%d elapsed=%s", completedRows, completedRows%len(history), time.Since(batchStart))
 		}
 	}
-	log.Printf("batch ended completed=%d elapsed=%s", completed, time.Since(start))
+	log.Printf("batch ended completed=%d elapsed=%s", completedRows, time.Since(batchStart))
 	return nil
 }

@@ -5,17 +5,17 @@ import sys
 from pathlib import Path
 from time import monotonic_ns
 
-from models import Data, digest, joblib, score
+from models import Data, file_sha256, joblib, score_model
 
 model_path = Path(os.environ["INFERENCE_MODEL"])
-model_version = digest(model_path)
+model_version = file_sha256(model_path)
 model_bundle = joblib.load(model_path)  # Only locally generated, trusted fixtures.
 
 
 def predict(req: Data) -> Data:
     """Identify the model, request and worker that produced this prediction."""
     start_ns = monotonic_ns()
-    prediction = score(model_bundle, req["model"], req["input"])
+    prediction = score_model(model_bundle, req["model"], req["input"])
     return {
         "id": req["id"],
         "model": req["model"],
