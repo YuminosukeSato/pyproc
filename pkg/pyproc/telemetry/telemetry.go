@@ -87,7 +87,7 @@ func NewProvider(cfg Config) (*Provider, func(context.Context) error) {
 	}
 
 	// Create resource with service name
-	res, err := resource.New(
+	serviceResource, err := resource.New(
 		context.Background(),
 		resource.WithAttributes(
 			semconv.ServiceNameKey.String(cfg.ServiceName),
@@ -95,7 +95,7 @@ func NewProvider(cfg Config) (*Provider, func(context.Context) error) {
 	)
 	if err != nil {
 		// Fallback to default resource if creation fails
-		res = resource.Default()
+		serviceResource = resource.Default()
 	}
 
 	// Create exporter based on configuration
@@ -131,23 +131,23 @@ func NewProvider(cfg Config) (*Provider, func(context.Context) error) {
 	}
 
 	// Create TracerProvider
-	tp := sdktrace.NewTracerProvider(
+	tracerProvider := sdktrace.NewTracerProvider(
 		sdktrace.WithBatcher(exporter),
-		sdktrace.WithResource(res),
+		sdktrace.WithResource(serviceResource),
 		sdktrace.WithSampler(sampler),
 	)
 
 	// Set as global provider
-	otel.SetTracerProvider(tp)
+	otel.SetTracerProvider(tracerProvider)
 
-	shutdown := func(ctx context.Context) error {
-		return tp.Shutdown(ctx)
+	shutdownTracer := func(ctx context.Context) error {
+		return tracerProvider.Shutdown(ctx)
 	}
 
 	return &Provider{
-		provider: tp,
-		shutdown: shutdown,
-	}, shutdown
+		provider: tracerProvider,
+		shutdown: shutdownTracer,
+	}, shutdownTracer
 }
 
 // Tracer returns a tracer with the given name
@@ -190,36 +190,36 @@ func ExtractTraceContext(ctx context.Context, headers map[string]string) context
 	}
 
 	// Parse the traceparent string
-	var version, traceID, spanID, flags string
-	n, err := fmt.Sscanf(traceparent, "%2s-%32s-%16s-%2s", &version, &traceID, &spanID, &flags)
-	if err != nil || n != 4 {
+	var traceparentVersion, traceIDHex, spanIDHex, flagsHex string
+	parsedFields, err := fmt.Sscanf(traceparent, "%2s-%32s-%16s-%2s", &traceparentVersion, &traceIDHex, &spanIDHex, &flagsHex)
+	if err != nil || parsedFields != 4 {
 		return ctx
 	}
 
 	// Parse trace ID
-	tid, err := trace.TraceIDFromHex(traceID)
+	traceID, err := trace.TraceIDFromHex(traceIDHex)
 	if err != nil {
 		return ctx
 	}
 
 	// Parse span ID
-	sid, err := trace.SpanIDFromHex(spanID)
+	spanID, err := trace.SpanIDFromHex(spanIDHex)
 	if err != nil {
 		return ctx
 	}
 
 	// Parse flags
-	var flagsByte byte
-	_, err = fmt.Sscanf(flags, "%02x", &flagsByte)
+	var traceFlags byte
+	_, err = fmt.Sscanf(flagsHex, "%02x", &traceFlags)
 	if err != nil {
 		return ctx
 	}
 
 	// Create span context
 	spanCtx := trace.NewSpanContext(trace.SpanContextConfig{
-		TraceID:    tid,
-		SpanID:     sid,
-		TraceFlags: trace.TraceFlags(flagsByte),
+		TraceID:    traceID,
+		SpanID:     spanID,
+		TraceFlags: trace.TraceFlags(traceFlags),
 		Remote:     true,
 	})
 

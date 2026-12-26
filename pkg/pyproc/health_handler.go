@@ -23,25 +23,25 @@ func ReadinessHandler(pool *Pool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
-		health := pool.Health()
-		if health.HealthyWorkers > 0 && !pool.shutdown.Load() {
+		poolHealth := pool.Health()
+		if poolHealth.HealthyWorkers > 0 && !pool.shutdown.Load() {
 			w.WriteHeader(http.StatusOK)
-			resp, _ := json.Marshal(map[string]interface{}{
+			readinessResponse, _ := json.Marshal(map[string]interface{}{
 				"status":          "ready",
-				"healthy_workers": health.HealthyWorkers,
-				"total_workers":   health.TotalWorkers,
+				"healthy_workers": poolHealth.HealthyWorkers,
+				"total_workers":   poolHealth.TotalWorkers,
 			})
-			w.Write(resp) //nolint:errcheck
+			w.Write(readinessResponse) //nolint:errcheck
 			return
 		}
 
 		w.WriteHeader(http.StatusServiceUnavailable)
-		resp, _ := json.Marshal(map[string]interface{}{
+		readinessResponse, _ := json.Marshal(map[string]interface{}{
 			"status":          "not_ready",
-			"healthy_workers": health.HealthyWorkers,
-			"total_workers":   health.TotalWorkers,
+			"healthy_workers": poolHealth.HealthyWorkers,
+			"total_workers":   poolHealth.TotalWorkers,
 		})
-		w.Write(resp) //nolint:errcheck
+		w.Write(readinessResponse) //nolint:errcheck
 	})
 }
 

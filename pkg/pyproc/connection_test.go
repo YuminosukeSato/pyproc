@@ -53,7 +53,7 @@ func TestConnectToWorker_Timeout(t *testing.T) {
 	}
 }
 
-func TestSleepWithCtx_NormalCompletion(t *testing.T) {
+func TestWaitForConnectRetry_NormalCompletion(t *testing.T) {
 	ctx := context.Background()
 	waitStart := time.Now()
 
@@ -68,7 +68,7 @@ func TestSleepWithCtx_NormalCompletion(t *testing.T) {
 	}
 }
 
-func TestSleepWithCtx_ContextCanceled(t *testing.T) {
+func TestWaitForConnectRetry_ContextCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	go func() {
@@ -89,7 +89,7 @@ func TestSleepWithCtx_ContextCanceled(t *testing.T) {
 	}
 }
 
-func TestSleepWithCtx_ContextAlreadyCanceled(t *testing.T) {
+func TestWaitForConnectRetry_ContextAlreadyCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 

@@ -53,21 +53,21 @@ func TestTracerProvider_Initialization(t *testing.T) {
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			provider, shutdown := NewProvider(tt.config)
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			provider, shutdownTracer := NewProvider(testCase.config)
 			if provider == nil {
 				t.Fatal("provider should not be nil")
 			}
 			defer func() {
-				_ = shutdown(context.Background()) //nolint:errcheck
+				_ = shutdownTracer(context.Background()) //nolint:errcheck
 			}()
 
 			// Verify provider state
-			if tt.config.Enabled && !provider.IsEnabled() {
+			if testCase.config.Enabled && !provider.IsEnabled() {
 				t.Error("provider should be enabled")
 			}
-			if !tt.config.Enabled && provider.IsEnabled() {
+			if !testCase.config.Enabled && provider.IsEnabled() {
 				t.Error("provider should be disabled")
 			}
 
@@ -96,15 +96,15 @@ func TestTracerProvider_Shutdown(t *testing.T) {
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			provider, shutdown := NewProvider(Config{
-				Enabled:     tt.enabled,
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			provider, shutdownTracer := NewProvider(Config{
+				Enabled:     testCase.enabled,
 				ServiceName: "test-service",
 			})
 
 			// Create some spans before shutdown
-			if tt.enabled {
+			if testCase.enabled {
 				tracer := provider.Tracer("test")
 				ctx, span := tracer.Start(context.Background(), "test-span")
 				span.End()
@@ -115,7 +115,7 @@ func TestTracerProvider_Shutdown(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 
-			if err := shutdown(ctx); err != nil {
+			if err := shutdownTracer(ctx); err != nil {
 				t.Errorf("shutdown failed: %v", err)
 			}
 
@@ -129,12 +129,12 @@ func TestTracerProvider_Shutdown(t *testing.T) {
 
 // TestNoOp_ZeroOverhead verifies that no-op mode has minimal overhead
 func TestNoOp_ZeroOverhead(t *testing.T) {
-	provider, shutdown := NewProvider(Config{
+	provider, shutdownTracer := NewProvider(Config{
 		Enabled:     false,
 		ServiceName: "test",
 	})
 	defer func() {
-		_ = shutdown(context.Background()) //nolint:errcheck
+		_ = shutdownTracer(context.Background()) //nolint:errcheck
 	}()
 
 	if provider.IsEnabled() {
@@ -147,27 +147,27 @@ func TestNoOp_ZeroOverhead(t *testing.T) {
 	// Create many spans - should be no-op
 	// Use the best of several rounds, a single one also measures scheduling noise
 	const iterations = 10000
-	var elapsed time.Duration
+	var fastestRound time.Duration
 	for round := 0; round < 5; round++ {
-		start := time.Now()
+		roundStart := time.Now()
 		for i := 0; i < iterations; i++ {
 			_, span := tracer.Start(ctx, "no-op-span")
 			span.End()
 		}
-		if d := time.Since(start); round == 0 || d < elapsed {
-			elapsed = d
+		if roundDuration := time.Since(roundStart); round == 0 || roundDuration < fastestRound {
+			fastestRound = roundDuration
 		}
 	}
 
 	// No-op operations should complete very quickly
 	// 10k operations should take < 10ms (1µs per operation)
-	maxExpected := 10 * time.Millisecond
-	if elapsed > maxExpected {
-		t.Errorf("no-op overhead too high: %v (expected < %v)", elapsed, maxExpected)
+	maxDuration := 10 * time.Millisecond
+	if fastestRound > maxDuration {
+		t.Errorf("no-op overhead too high: %v (expected < %v)", fastestRound, maxDuration)
 	}
 
 	t.Logf("no-op performance: %v for %d operations (%.2fµs per op)",
-		elapsed, iterations, float64(elapsed.Microseconds())/float64(iterations))
+		fastestRound, iterations, float64(fastestRound.Microseconds())/float64(iterations))
 }
 
 // TestProvider_EnabledVsDisabled compares enabled vs disabled overhead
@@ -194,14 +194,14 @@ func TestProvider_EnabledVsDisabled(t *testing.T) {
 
 	// Measure enabled performance with in-memory exporter
 	exporter := tracetest.NewInMemoryExporter()
-	enabledTP := trace.NewTracerProvider(
+	enabledProvider := trace.NewTracerProvider(
 		trace.WithSyncer(exporter),
 	)
 	defer func() {
-		_ = enabledTP.Shutdown(context.Background()) //nolint:errcheck
+		_ = enabledProvider.Shutdown(context.Background()) //nolint:errcheck
 	}()
 
-	enabledTracer := enabledTP.Tracer("test")
+	enabledTracer := enabledProvider.Tracer("test")
 
 	enabledStart := time.Now()
 	for i := 0; i < iterations; i++ {
@@ -223,12 +223,12 @@ func TestProvider_EnabledVsDisabled(t *testing.T) {
 
 // TestProvider_ResourceAttributes verifies resource attributes are set correctly
 func TestProvider_ResourceAttributes(t *testing.T) {
-	provider, shutdown := NewProvider(Config{
+	provider, shutdownTracer := NewProvider(Config{
 		Enabled:     true,
 		ServiceName: "my-service",
 	})
 	defer func() {
-		_ = shutdown(context.Background()) //nolint:errcheck
+		_ = shutdownTracer(context.Background()) //nolint:errcheck
 	}()
 
 	if !provider.IsEnabled() {
@@ -271,14 +271,14 @@ func TestProvider_Sampling(t *testing.T) {
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
 			exporter := tracetest.NewInMemoryExporter()
-			tp := trace.NewTracerProvider(
+			tracerProvider := trace.NewTracerProvider(
 				trace.WithSyncer(exporter),
 				trace.WithSampler(
 					func() trace.Sampler {
-						if tt.samplingRate >= 1.0 {
+						if testCase.samplingRate >= 1.0 {
 							return trace.AlwaysSample()
 						}
 						return trace.NeverSample()
@@ -286,23 +286,23 @@ func TestProvider_Sampling(t *testing.T) {
 				),
 			)
 			defer func() {
-				_ = tp.Shutdown(context.Background()) //nolint:errcheck
+				_ = tracerProvider.Shutdown(context.Background()) //nolint:errcheck
 			}()
 
-			tracer := tp.Tracer("test")
+			tracer := tracerProvider.Tracer("test")
 			ctx, span := tracer.Start(context.Background(), "test-span")
 			span.End()
 			_ = ctx
 
 			// Force flush
-			_ = tp.ForceFlush(context.Background())
+			_ = tracerProvider.ForceFlush(context.Background())
 			time.Sleep(10 * time.Millisecond)
 
 			spans := exporter.GetSpans()
-			if tt.expectSample && len(spans) == 0 {
+			if testCase.expectSample && len(spans) == 0 {
 				t.Error("expected span to be sampled, but got none")
 			}
-			if !tt.expectSample && len(spans) > 0 {
+			if !testCase.expectSample && len(spans) > 0 {
 				t.Error("expected no spans to be sampled, but got some")
 			}
 		})
@@ -311,12 +311,12 @@ func TestProvider_Sampling(t *testing.T) {
 
 // BenchmarkProvider_SpanCreation measures span creation overhead
 func BenchmarkProvider_SpanCreation(b *testing.B) {
-	provider, shutdown := NewProvider(Config{
+	provider, shutdownTracer := NewProvider(Config{
 		Enabled:     true,
 		ServiceName: "bench",
 	})
 	defer func() {
-		_ = shutdown(context.Background()) //nolint:errcheck
+		_ = shutdownTracer(context.Background()) //nolint:errcheck
 	}()
 
 	tracer := provider.Tracer("bench")
@@ -333,12 +333,12 @@ func BenchmarkProvider_SpanCreation(b *testing.B) {
 
 // BenchmarkProvider_NoOp measures no-op overhead
 func BenchmarkProvider_NoOp(b *testing.B) {
-	provider, shutdown := NewProvider(Config{
+	provider, shutdownTracer := NewProvider(Config{
 		Enabled:     false,
 		ServiceName: "bench",
 	})
 	defer func() {
-		_ = shutdown(context.Background()) //nolint:errcheck
+		_ = shutdownTracer(context.Background()) //nolint:errcheck
 	}()
 
 	tracer := provider.Tracer("bench")

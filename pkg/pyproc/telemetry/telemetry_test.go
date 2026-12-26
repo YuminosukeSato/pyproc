@@ -8,12 +8,12 @@ import (
 )
 
 func TestNewProvider_Disabled(t *testing.T) {
-	provider, shutdown := NewProvider(Config{
+	provider, shutdownTracer := NewProvider(Config{
 		ServiceName: "test",
 		Enabled:     false,
 	})
 	defer func() {
-		_ = shutdown(context.Background()) //nolint:errcheck
+		_ = shutdownTracer(context.Background()) //nolint:errcheck
 	}()
 
 	if provider.IsEnabled() {
@@ -27,12 +27,12 @@ func TestNewProvider_Disabled(t *testing.T) {
 }
 
 func TestNewProvider_Enabled(t *testing.T) {
-	provider, shutdown := NewProvider(Config{
+	provider, shutdownTracer := NewProvider(Config{
 		ServiceName: "test",
 		Enabled:     true,
 	})
 	defer func() {
-		_ = shutdown(context.Background()) //nolint:errcheck
+		_ = shutdownTracer(context.Background()) //nolint:errcheck
 	}()
 
 	if !provider.IsEnabled() {
@@ -46,11 +46,11 @@ func TestNewProvider_Enabled(t *testing.T) {
 }
 
 func TestNewProvider_Defaults(t *testing.T) {
-	provider, shutdown := NewProvider(Config{
+	provider, shutdownTracer := NewProvider(Config{
 		Enabled: true,
 	})
 	defer func() {
-		_ = shutdown(context.Background()) //nolint:errcheck
+		_ = shutdownTracer(context.Background()) //nolint:errcheck
 	}()
 
 	// Should not panic with default config
@@ -70,9 +70,9 @@ func TestExtractTraceContext_ValidTraceparent(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	newCtx := ExtractTraceContext(ctx, headers)
+	extractedCtx := ExtractTraceContext(ctx, headers)
 
-	spanCtx := trace.SpanContextFromContext(newCtx)
+	spanCtx := trace.SpanContextFromContext(extractedCtx)
 	if !spanCtx.IsValid() {
 		t.Error("span context should be valid")
 	}
@@ -129,12 +129,12 @@ func TestExtractTraceContext_InvalidTraceparent(t *testing.T) {
 		},
 	}
 
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
 			ctx := context.Background()
-			newCtx := ExtractTraceContext(ctx, tc.headers)
+			extractedCtx := ExtractTraceContext(ctx, testCase.headers)
 
-			spanCtx := trace.SpanContextFromContext(newCtx)
+			spanCtx := trace.SpanContextFromContext(extractedCtx)
 			if spanCtx.IsValid() {
 				t.Error("span context should not be valid for invalid traceparent")
 			}
@@ -144,12 +144,12 @@ func TestExtractTraceContext_InvalidTraceparent(t *testing.T) {
 
 func TestInjectTraceContext_ValidSpan(t *testing.T) {
 	// Create a provider with enabled tracing
-	provider, shutdown := NewProvider(Config{
+	provider, shutdownTracer := NewProvider(Config{
 		ServiceName: "test",
 		Enabled:     true,
 	})
 	defer func() {
-		_ = shutdown(context.Background()) //nolint:errcheck
+		_ = shutdownTracer(context.Background()) //nolint:errcheck
 	}()
 
 	tracer := provider.Tracer("test")
@@ -186,12 +186,12 @@ func TestInjectTraceContext_NoSpan(t *testing.T) {
 
 func TestRoundTrip_InjectAndExtract(t *testing.T) {
 	// Create a provider
-	provider, shutdown := NewProvider(Config{
+	provider, shutdownTracer := NewProvider(Config{
 		ServiceName: "test",
 		Enabled:     true,
 	})
 	defer func() {
-		_ = shutdown(context.Background()) //nolint:errcheck
+		_ = shutdownTracer(context.Background()) //nolint:errcheck
 	}()
 
 	tracer := provider.Tracer("test")
@@ -203,11 +203,11 @@ func TestRoundTrip_InjectAndExtract(t *testing.T) {
 	InjectTraceContext(ctx, headers)
 
 	// Extract from headers
-	newCtx := ExtractTraceContext(context.Background(), headers)
+	extractedCtx := ExtractTraceContext(context.Background(), headers)
 
 	// Verify trace context is preserved
 	originalSpanCtx := trace.SpanContextFromContext(ctx)
-	extractedSpanCtx := trace.SpanContextFromContext(newCtx)
+	extractedSpanCtx := trace.SpanContextFromContext(extractedCtx)
 
 	if originalSpanCtx.TraceID() != extractedSpanCtx.TraceID() {
 		t.Errorf("trace ID mismatch: got %s, want %s",
@@ -223,13 +223,13 @@ func TestRoundTrip_InjectAndExtract(t *testing.T) {
 }
 
 func TestProvider_Shutdown(t *testing.T) {
-	provider, shutdown := NewProvider(Config{
+	provider, shutdownTracer := NewProvider(Config{
 		ServiceName: "test",
 		Enabled:     true,
 	})
 
 	// Shutdown via function
-	if err := shutdown(context.Background()); err != nil {
+	if err := shutdownTracer(context.Background()); err != nil {
 		t.Errorf("shutdown failed: %v", err)
 	}
 
@@ -252,12 +252,12 @@ func TestProvider_ShutdownNoOp(t *testing.T) {
 }
 
 func BenchmarkInjectTraceContext(b *testing.B) {
-	provider, shutdown := NewProvider(Config{
+	provider, shutdownTracer := NewProvider(Config{
 		ServiceName: "bench",
 		Enabled:     true,
 	})
 	defer func() {
-		_ = shutdown(context.Background()) //nolint:errcheck
+		_ = shutdownTracer(context.Background()) //nolint:errcheck
 	}()
 
 	tracer := provider.Tracer("bench")
@@ -284,12 +284,12 @@ func BenchmarkExtractTraceContext(b *testing.B) {
 }
 
 func BenchmarkNoOpTracer(b *testing.B) {
-	provider, shutdown := NewProvider(Config{
+	provider, shutdownTracer := NewProvider(Config{
 		ServiceName: "bench",
 		Enabled:     false, // No-op mode
 	})
 	defer func() {
-		_ = shutdown(context.Background()) //nolint:errcheck
+		_ = shutdownTracer(context.Background()) //nolint:errcheck
 	}()
 
 	tracer := provider.Tracer("bench")

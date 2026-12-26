@@ -17,9 +17,9 @@ func TestParseLogLevel(t *testing.T) {
 		{"unknown", 0}, // fallback to info
 	}
 
-	for _, tt := range tests {
-		if level := parseLogLevel(tt.input); int(level) != tt.expected {
-			t.Errorf("parseLogLevel(%q) = %d, want %d", tt.input, level, tt.expected)
+	for _, testCase := range tests {
+		if parsedLevel := parseLogLevel(testCase.input); int(parsedLevel) != testCase.expected {
+			t.Errorf("parseLogLevel(%q) = %d, want %d", testCase.input, parsedLevel, testCase.expected)
 		}
 	}
 }
@@ -27,8 +27,8 @@ func TestParseLogLevel(t *testing.T) {
 func TestTraceIDHelpers(t *testing.T) {
 	ctx := context.Background()
 	ctx = WithTraceID(ctx)
-	if id, ok := GetTraceID(ctx); !ok || id == 0 {
-		t.Fatalf("trace id not set: %d %v", id, ok)
+	if traceID, ok := GetTraceID(ctx); !ok || traceID == 0 {
+		t.Fatalf("trace id not set: %d %v", traceID, ok)
 	}
 }
 
@@ -57,11 +57,11 @@ func TestLoggerAllLevels(_ *testing.T) {
 	logger.WarnContext(ctx, "warn with attr", "warning", "test warning")
 
 	// Test with trace disabled
-	loggerNoTrace := NewLogger(LoggingConfig{Level: "debug"})
-	ctxNoTrace := context.Background()
-	loggerNoTrace.DebugContext(ctxNoTrace, "debug no trace")
-	loggerNoTrace.WarnContext(ctxNoTrace, "warn no trace")
-	loggerNoTrace.ErrorContext(ctxNoTrace, "error no trace")
+	plainLogger := NewLogger(LoggingConfig{Level: "debug"})
+	untracedCtx := context.Background()
+	plainLogger.DebugContext(untracedCtx, "debug no trace")
+	plainLogger.WarnContext(untracedCtx, "warn no trace")
+	plainLogger.ErrorContext(untracedCtx, "error no trace")
 }
 
 func TestLoggerWithMethod(t *testing.T) {
@@ -90,12 +90,12 @@ func TestLoggerWithWorker(t *testing.T) {
 
 func TestLoggerWithRequestID(t *testing.T) {
 	logger := NewLogger(LoggingConfig{Level: "info", TraceEnabled: true})
-	reqLogger := logger.WithRequestID(42)
+	requestLogger := logger.WithRequestID(42)
 
-	if reqLogger == nil {
+	if requestLogger == nil {
 		t.Fatal("expected non-nil logger from WithRequestID")
 	}
 
 	ctx := context.Background()
-	reqLogger.InfoContext(ctx, "message with request id")
+	requestLogger.InfoContext(ctx, "message with request id")
 }

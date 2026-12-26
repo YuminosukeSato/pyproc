@@ -222,7 +222,7 @@ func TestMultiplexedTransportCallMarshalError(t *testing.T) {
 	}
 }
 
-func TestMultiplexedTransportReadLoopUnmarshalError(t *testing.T) {
+func TestMultiplexedTransportDispatchResponsesUnmarshalError(t *testing.T) {
 	transport, serverConn := newMultiplexedPipe(t, nil)
 	startResponseDispatcher(t, transport)
 	serverFramer := framing.NewFramer(serverConn)
@@ -233,7 +233,7 @@ func TestMultiplexedTransportReadLoopUnmarshalError(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 }
 
-func TestMultiplexedTransportReadLoopResponseChannelFull(t *testing.T) {
+func TestMultiplexedTransportDispatchResponsesResponseChannelFull(t *testing.T) {
 	transport, serverConn := newMultiplexedPipe(t, nil)
 	startResponseDispatcher(t, transport)
 	serverFramer := framing.NewFramer(serverConn)
@@ -257,7 +257,7 @@ func TestMultiplexedTransportReadLoopResponseChannelFull(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 }
 
-func TestMultiplexedTransportReadLoopUnknownRequest(t *testing.T) {
+func TestMultiplexedTransportDispatchResponsesUnknownRequest(t *testing.T) {
 	transport, serverConn := newMultiplexedPipe(t, nil)
 	startResponseDispatcher(t, transport)
 	serverFramer := framing.NewFramer(serverConn)
@@ -275,7 +275,7 @@ func TestMultiplexedTransportReadLoopUnknownRequest(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 }
 
-func TestMultiplexedTransportReadLoopHeaderFallback(t *testing.T) {
+func TestMultiplexedTransportDispatchResponsesHeaderFallback(t *testing.T) {
 	transport, serverConn := newMultiplexedPipe(t, nil)
 	transport.framer = framing.NewEnhancedFramer(transport.conn)
 	startResponseDispatcher(t, transport)
@@ -311,7 +311,7 @@ func TestMultiplexedTransportReadLoopHeaderFallback(t *testing.T) {
 	}
 }
 
-func TestMultiplexedTransportReadLoopClosedSkipsHandle(t *testing.T) {
+func TestMultiplexedTransportDispatchResponsesClosedSkipsHandle(t *testing.T) {
 	transport, serverConn := newMultiplexedPipe(t, nil)
 	transport.closed.Store(true)
 	transport.readerWG.Add(1)
@@ -320,7 +320,7 @@ func TestMultiplexedTransportReadLoopClosedSkipsHandle(t *testing.T) {
 	transport.readerWG.Wait()
 }
 
-func TestMultiplexedTransportHandleReadErrorClosedChannel(t *testing.T) {
+func TestMultiplexedTransportShutdownOnReadErrorClosedChannel(t *testing.T) {
 	transport := &MultiplexedTransport{
 		logger:      NewLogger(LoggingConfig{Level: "error"}),
 		pendingByID: make(map[uint64]*pendingCall),
@@ -343,7 +343,7 @@ func TestMultiplexedTransportHandleReadErrorClosedChannel(t *testing.T) {
 	}
 }
 
-func TestMultiplexedTransportHandleReadErrorErrChannelFull(t *testing.T) {
+func TestMultiplexedTransportShutdownOnReadErrorErrChannelFull(t *testing.T) {
 	transport := &MultiplexedTransport{
 		logger:      NewLogger(LoggingConfig{Level: "error"}),
 		pendingByID: make(map[uint64]*pendingCall),
