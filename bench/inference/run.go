@@ -38,7 +38,7 @@ func readFixtures(data string) ([]fixture, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open references: %w", err)
 	}
-	defer f.Close()
+	defer closeReader(f)
 	var rows []fixture
 	h := sha256.New()
 	s := bufio.NewScanner(io.TeeReader(f, h))
@@ -155,7 +155,7 @@ func send(client *http.Client, url string, at time.Time, s sample, f fixture, mo
 		}
 		return s
 	}
-	defer res.Body.Close()
+	defer closeReader(res.Body)
 	data, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	end := time.Now()
 	if err != nil || end.After(deadline) {
@@ -271,7 +271,7 @@ func replay(ctx context.Context, rows []fixture, phases []phase, url string, see
 	}
 }
 
-func run(args []string) error {
+func run(args []string) (result error) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	url := fs.String("url", "http://127.0.0.1:8080/", "Go endpoint")
 	data := fs.String("data", "", "fixture directory")
@@ -302,7 +302,7 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("create raw log: %w", err)
 	}
-	defer file.Close()
+	defer func() { result = errors.Join(result, file.Close()) }()
 	buf := bufio.NewWriter(file)
 	encoder := json.NewEncoder(buf)
 	samples := make(chan sample, 1024)

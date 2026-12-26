@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -20,6 +21,13 @@ import (
 
 	"github.com/YuminosukeSato/pyproc/pkg/pyproc"
 )
+
+// Read-side and inherited descriptors have no output left to flush.
+func closeReader(c io.Closer) {
+	if err := c.Close(); err != nil {
+		log.Printf("close descriptor: %v", err)
+	}
+}
 
 func newClient(size int) *http.Client {
 	return &http.Client{
@@ -35,12 +43,12 @@ func startHTTP(ctx context.Context, python string, env []string, urls chan strin
 	if err != nil {
 		return fmt.Errorf("bind worker: %w", err)
 	}
-	defer listener.Close()
+	defer closeReader(listener)
 	fd, err := listener.File()
 	if err != nil {
 		return fmt.Errorf("copy socket: %w", err)
 	}
-	defer fd.Close()
+	defer closeReader(fd)
 	cmd := exec.CommandContext(ctx, python, "worker.py")
 	cmd.ExtraFiles = []*os.File{fd}
 	cmd.Env = append(os.Environ(), env...)
@@ -83,7 +91,7 @@ func httpAdapter(urls chan string, client *http.Client) invoke {
 		if err != nil {
 			return fmt.Errorf("HTTP worker: %w", err)
 		}
-		defer res.Body.Close()
+		defer closeReader(res.Body)
 		if res.StatusCode != 200 {
 			return fmt.Errorf("HTTP worker status %d", res.StatusCode)
 		}
@@ -94,7 +102,7 @@ func httpAdapter(urls chan string, client *http.Client) invoke {
 	}
 }
 
-func serve(args []string) error {
+func serve(args []string) (result error) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	adapter := fs.String("adapter", "P", "P (pyproc) or H (FastAPI)")
 	data := fs.String("data", "", "fixture directory")
@@ -133,7 +141,7 @@ func serve(args []string) error {
 		if err != nil {
 			return fmt.Errorf("create socket directory: %w", err)
 		}
-		defer os.RemoveAll(dir)
+		defer func() { result = errors.Join(result, os.RemoveAll(dir)) }()
 		pool, err := pyproc.NewPool(pyproc.PoolOptions{
 			Config: pyproc.PoolConfig{Workers: *workers, MaxInFlight: *workers, MaxInFlightPerWorker: 1, HealthInterval: time.Second},
 			WorkerConfig: pyproc.WorkerConfig{PythonExec: *python, WorkerScript: "worker.py", SocketPath: filepath.Join(dir, "worker"), StartTimeout: 30 * time.Second,
