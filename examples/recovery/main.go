@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"net/http"
@@ -33,19 +34,26 @@ type observation struct {
 	Readiness int   `json:"readiness_http"`
 }
 
+type cleanup struct {
+	Reaped       int      `json:"reaped_workers"`
+	StaleSockets []string `json:"stale_sockets"`
+}
+
 type report struct {
-	Observations     []observation `json:"observations"`
-	Failed           int           `json:"failed_workers"`
-	Initial          []int         `json:"initial_pids"`
-	MaxFaultCallUS   int64         `json:"max_fault_call_us"`
-	DetectedUS       int64         `json:"detected_us"`
-	Healthy          int           `json:"healthy_after_failure"`
-	Readiness        int           `json:"readiness_http"`
-	ProbeUS          int64         `json:"probe_us"`
-	ProbeOutcome     string        `json:"probe_outcome"`
-	RebuildStartedUS int64         `json:"rebuild_started_us"`
-	Replacement      []int         `json:"replacement_pids"`
-	WarmedUS         int64         `json:"warmed_us"`
+	InitialCleanup     cleanup       `json:"initial_cleanup"`
+	ReplacementCleanup cleanup       `json:"replacement_cleanup"`
+	Observations       []observation `json:"observations"`
+	Failed             int           `json:"failed_workers"`
+	Initial            []int         `json:"initial_pids"`
+	MaxFaultCallUS     int64         `json:"max_fault_call_us"`
+	DetectedUS         int64         `json:"detected_us"`
+	Healthy            int           `json:"healthy_after_failure"`
+	Readiness          int           `json:"readiness_http"`
+	ProbeUS            int64         `json:"probe_us"`
+	ProbeOutcome       string        `json:"probe_outcome"`
+	RebuildStartedUS   int64         `json:"rebuild_started_us"`
+	Replacement        []int         `json:"replacement_pids"`
+	WarmedUS           int64         `json:"warmed_us"`
 }
 
 func main() {
@@ -90,6 +98,10 @@ func drill(ctx context.Context, failures int) (result report, err error) {
 		return result, fmt.Errorf("initial pool: %w", err)
 	}
 
+	result.InitialCleanup, err = inspectShutdown(dir, result.Initial, failures)
+	if err != nil {
+		return result, fmt.Errorf("initial cleanup: %w", err)
+	}
 	replacement, err := start(lifetime, dir, "replacement")
 	if err != nil {
 		return result, err
@@ -98,7 +110,53 @@ func drill(ctx context.Context, failures int) (result report, err error) {
 	if err == nil {
 		result.WarmedUS = time.Since(origin).Microseconds()
 	}
-	return result, errors.Join(err, shutdown(replacement))
+	if err := errors.Join(err, shutdown(replacement)); err != nil {
+		return result, fmt.Errorf("replacement pool: %w", err)
+	}
+	result.ReplacementCleanup, err = inspectShutdown(dir, result.Replacement, 0)
+	return result, err
+}
+
+// Check the warmed workers and their private directory before removing anything.
+// Signal zero sends no signal. PID reuse conservatively fails the check.
+func inspectShutdown(dir string, pids []int, maxStale int) (cleanup, error) {
+	c := cleanup{StaleSockets: []string{}}
+	for _, pid := range pids {
+		if pid <= 0 {
+			return c, fmt.Errorf("invalid worker PID %d", pid)
+		}
+		err := syscall.Kill(pid, 0)
+		if err == nil {
+			return c, fmt.Errorf("worker PID %d still present after shutdown", pid)
+		}
+		if !errors.Is(err, syscall.ESRCH) {
+			return c, fmt.Errorf("check worker PID %d: %w", pid, err)
+		}
+		c.Reaped++
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return c, fmt.Errorf("inspect worker directory: %w", err)
+	}
+	for _, entry := range entries {
+		if entry.Name() == "worker.py" {
+			continue
+		}
+		if entry.Type()&os.ModeSocket == 0 {
+			return c, fmt.Errorf("unexpected file after shutdown: %s", entry.Name())
+		}
+		c.StaleSockets = append(c.StaleSockets, entry.Name())
+	}
+	if len(c.StaleSockets) > maxStale {
+		return c, fmt.Errorf("unexpected sockets after shutdown: %v", c.StaleSockets)
+	}
+	// A worker that exited during a call may leave its socket behind.
+	for _, name := range c.StaleSockets {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			return c, fmt.Errorf("remove stale socket: %w", err)
+		}
+	}
+	return c, nil
 }
 
 func start(ctx context.Context, dir, generation string) (*pyproc.Pool, error) {
@@ -156,7 +214,32 @@ func (r reply) check(id int, generation string) error {
 	return nil
 }
 
-func probe(ctx context.Context, pool *pyproc.Pool, generation string, id int, wantFailure bool) (int, int64, error) {
+type expectation int
+
+const (
+	wantReply expectation = iota
+	wantDisconnect
+	wantUnavailable
+)
+
+func checkCall(err error, want expectation) error {
+	if err == nil {
+		if want == wantReply {
+			return nil
+		}
+		return errors.New("unexpected successful call")
+	}
+	if want == wantDisconnect && (errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)) {
+		return nil
+	}
+	// This version has no exported sentinel. Keep this exact match local to the drill.
+	if want == wantUnavailable && err.Error() == "no healthy workers available" {
+		return nil
+	}
+	return fmt.Errorf("unexpected call error: %w", err)
+}
+
+func probe(ctx context.Context, pool *pyproc.Pool, generation string, id int, want expectation) (int, int64, error) {
 	input := map[string]int{"id": id, "value": 100 + id}
 	var output reply
 	ctx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
@@ -170,14 +253,11 @@ func probe(ctx context.Context, pool *pyproc.Pool, generation string, id int, wa
 	if elapsed > 200*time.Millisecond {
 		return 0, 0, fmt.Errorf("probe %d exceeded caller budget: %s", id, elapsed)
 	}
-	if wantFailure {
-		if err == nil {
-			return 0, 0, fmt.Errorf("probe %d unexpectedly succeeded", id)
-		}
-		return 0, elapsed.Microseconds(), nil
-	}
-	if err != nil {
+	if err := checkCall(err, want); err != nil {
 		return 0, 0, fmt.Errorf("probe %d: %w", id, err)
+	}
+	if want != wantReply {
+		return 0, elapsed.Microseconds(), nil
 	}
 	return output.PID, elapsed.Microseconds(), output.check(id, generation)
 }
@@ -185,7 +265,7 @@ func probe(ctx context.Context, pool *pyproc.Pool, generation string, id int, wa
 func warm(ctx context.Context, pool *pyproc.Pool, generation string, firstID int) ([]int, error) {
 	var pids []int
 	for i := range workers {
-		pid, _, err := probe(ctx, pool, generation, firstID+i, false)
+		pid, _, err := probe(ctx, pool, generation, firstID+i, wantReply)
 		if err != nil {
 			return nil, err
 		}
@@ -223,7 +303,7 @@ func exercise(ctx context.Context, pool *pyproc.Pool, dir string, result *report
 	origin := time.Now()
 	for i := range result.Failed {
 		group.Go(func() {
-			_, durations[i], errs[i] = probe(ctx, pool, "initial", i+3, true)
+			_, durations[i], errs[i] = probe(ctx, pool, "initial", i+3, wantDisconnect)
 		})
 	}
 	group.Wait()
@@ -235,14 +315,17 @@ func exercise(ctx context.Context, pool *pyproc.Pool, dir string, result *report
 	if err := observeLoss(ctx, pool, origin, result); err != nil {
 		return origin, err
 	}
-	noWorkers := result.Healthy == 0
-	pid, duration, err := probe(ctx, pool, "initial", 5, noWorkers)
+	want := wantReply
+	if result.Healthy == 0 {
+		want = wantUnavailable
+	}
+	pid, duration, err := probe(ctx, pool, "initial", 5, want)
 	if err != nil {
 		return origin, err
 	}
 	result.ProbeUS = duration
-	if noWorkers {
-		result.ProbeOutcome = "explicit_error"
+	if want == wantUnavailable {
+		result.ProbeOutcome = "no_healthy_workers"
 		if result.Readiness != http.StatusServiceUnavailable {
 			return origin, fmt.Errorf("expected readiness 503, got %d", result.Readiness)
 		}
