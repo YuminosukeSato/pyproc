@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -14,10 +15,21 @@ import (
 
 func workerConfig(t *testing.T, codec string) pyproc.WorkerConfig {
 	t.Helper()
+	// Keep the full path below Darwin's 104-byte sockaddr_un limit even
+	// when TMPDIR and the test name are long. MkdirTemp creates a private directory.
+	dir, err := os.MkdirTemp("/tmp", "pp-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Errorf("remove socket directory: %v", err)
+		}
+	})
 	return pyproc.WorkerConfig{
 		PythonExec:   "python3",
 		WorkerScript: "../worker/python/tests/contract_worker.py",
-		SocketPath:   filepath.Join(t.TempDir(), "worker.sock"),
+		SocketPath:   filepath.Join(dir, "worker.sock"),
 		StartTimeout: 10 * time.Second,
 		Env:          map[string]string{"PYPROC_CODEC_TYPE": codec},
 	}
