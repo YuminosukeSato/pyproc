@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import subprocess
 import sys
 from typing import TYPE_CHECKING
 
@@ -50,3 +51,17 @@ def test_launch_script(
         main()
     sys.modules.pop("worker_helper")
     assert paths == [expected]
+
+
+def test_quiet_startup(tmp_path: Path) -> None:
+    """The package must respect the CLI log level during built-in registration."""
+    script = tmp_path / "quiet.py"
+    script.write_text("import logging\nlogging.info('quiet')\n")
+    result = subprocess.run(  # noqa: S603 - fixed local interpreter and test fixture
+        [sys.executable, "-m", "pyproc_worker.cli", str(script), "--log-level", "error"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert result.stderr == ""

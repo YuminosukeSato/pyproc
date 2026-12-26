@@ -43,7 +43,7 @@ def expose(func: _ExposedFunc) -> _ExposedFunc:
     """
     func_name = getattr(func, "__name__", repr(func))
     _exposed_functions[func_name] = func
-    logger.info("Exposed function: %s", func_name)
+    logger.debug("Exposed function: %s", func_name)
     return func
 
 
