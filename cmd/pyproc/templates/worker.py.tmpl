@@ -23,13 +23,13 @@ def predict(req):
     # Simulate some ML prediction logic
     score = random.random()
     confidence = random.uniform(0.7, 1.0)
-    labels = ['positive', 'negative', 'neutral']
-    label = random.choice(labels)
+    sentiment_labels = ['positive', 'negative', 'neutral']
+    predicted_label = random.choice(sentiment_labels)
     
     return {
         'score': score,
         'confidence': confidence,
-        'label': label,
+        'label': predicted_label,
         'text_length': len(text)
     }
 
@@ -46,19 +46,19 @@ def process_batch(req):
     """
     items = req.get('items', [])
     
-    results = []
+    batch_results = []
     for item in items:
         # Process each item
-        result = {
+        item_result = {
             'id': item.get('id'),
             'processed': True,
             'score': random.random()
         }
-        results.append(result)
+        batch_results.append(item_result)
     
     return {
-        'results': results,
-        'total': len(results),
+        'results': batch_results,
+        'total': len(batch_results),
         'success': True
     }
 
@@ -73,12 +73,12 @@ def analyze(req):
     Returns:
         Dict with analysis results
     """
-    data = req.get('data', {})
-    options = req.get('options', {})
+    data_points = req.get('data', {})
+    analysis_options = req.get('options', {})
     
     # Perform analysis
-    analysis = {
-        'summary': f"Analyzed {len(data)} data points",
+    analysis_result = {
+        'summary': f"Analyzed {len(data_points)} data points",
         'metrics': {
             'mean': random.uniform(0, 100),
             'std': random.uniform(0, 20),
@@ -91,7 +91,7 @@ def analyze(req):
         ]
     }
     
-    return analysis
+    return analysis_result
 
 if __name__ == '__main__':
     # Run the worker

@@ -35,12 +35,12 @@ type ProcessResponse struct {
 }
 
 // Process calls the 'process' method on the Python worker
-func (c *{{.Name}}Client) Process(ctx context.Context, req ProcessRequest) (*ProcessResponse, error) {
-	var resp ProcessResponse
-	if err := c.pool.Call(ctx, "process", req, &resp); err != nil {
+func (client *{{.Name}}Client) Process(ctx context.Context, request ProcessRequest) (*ProcessResponse, error) {
+	var response ProcessResponse
+	if err := client.pool.Call(ctx, "process", request, &response); err != nil {
 		return nil, fmt.Errorf("process call failed: %w", err)
 	}
-	return &resp, nil
+	return &response, nil
 }
 
 // AnalyzeRequest represents a request to analyze data
@@ -56,49 +56,49 @@ type AnalyzeResponse struct {
 }
 
 // Analyze calls the 'analyze' method on the Python worker
-func (c *{{.Name}}Client) Analyze(ctx context.Context, req AnalyzeRequest) (*AnalyzeResponse, error) {
-	var resp AnalyzeResponse
-	if err := c.pool.Call(ctx, "analyze", req, &resp); err != nil {
+func (client *{{.Name}}Client) Analyze(ctx context.Context, request AnalyzeRequest) (*AnalyzeResponse, error) {
+	var response AnalyzeResponse
+	if err := client.pool.Call(ctx, "analyze", request, &response); err != nil {
 		return nil, fmt.Errorf("analyze call failed: %w", err)
 	}
-	return &resp, nil
+	return &response, nil
 }
 
 // BatchProcess processes multiple items in parallel
-func (c *{{.Name}}Client) BatchProcess(ctx context.Context, items []interface{}) ([]ProcessResponse, error) {
-	results := make([]ProcessResponse, len(items))
-	errChan := make(chan error, len(items))
+func (client *{{.Name}}Client) BatchProcess(ctx context.Context, items []interface{}) ([]ProcessResponse, error) {
+	responses := make([]ProcessResponse, len(items))
+	callErrors := make(chan error, len(items))
 	
 	for i, item := range items {
-		go func(idx int, data interface{}) {
-			req := ProcessRequest{Data: data}
-			resp, err := c.Process(ctx, req)
+		go func(itemIndex int, itemData interface{}) {
+			request := ProcessRequest{Data: itemData}
+			response, err := client.Process(ctx, request)
 			if err != nil {
-				errChan <- err
+				callErrors <- err
 				return
 			}
-			results[idx] = *resp
-			errChan <- nil
+			responses[itemIndex] = *response
+			callErrors <- nil
 		}(i, item)
 	}
 	
 	// Wait for all requests to complete
 	for i := 0; i < len(items); i++ {
-		if err := <-errChan; err != nil {
+		if err := <-callErrors; err != nil {
 			return nil, err
 		}
 	}
 	
-	return results, nil
+	return responses, nil
 }
 
 func main() {
-	if err := run(context.Background()); err != nil {
+	if err := runWorkerExample(context.Background()); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context) error {
+func runWorkerExample(ctx context.Context) error {
 	// Keep the worker sockets in a directory only this user can access
 	socketDir, err := os.MkdirTemp("", "{{.Name}}-")
 	if err != nil {
@@ -128,7 +128,7 @@ func run(ctx context.Context) error {
 	defer func() { _ = pool.Shutdown(context.Background()) }()
 
 	client := New{{.Name}}Client(pool)
-	resp, err := client.Process(ctx, ProcessRequest{
+	response, err := client.Process(ctx, ProcessRequest{
 		Data: map[string]interface{}{
 			"input": "sample data",
 			"type":  "text",
@@ -137,6 +137,6 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Result: %+v\n", resp)
+	fmt.Printf("Result: %+v\n", response)
 	return nil
 }

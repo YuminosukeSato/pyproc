@@ -62,65 +62,65 @@ func main() {
 }
 
 func runInit(cmd *cobra.Command, args []string) error {
-	projectName := "pyproc-app"
+	projectDir := "pyproc-app"
 	if len(args) > 0 {
-		projectName = args[0]
+		projectDir = args[0]
 	}
 
 	goModule, _ := cmd.Flags().GetString("go-module")
 
 	if goModule == "" {
-		goModule = fmt.Sprintf("github.com/example/%s", filepath.Base(projectName))
+		goModule = fmt.Sprintf("github.com/example/%s", filepath.Base(projectDir))
 	}
 
 	// Create project directory
-	if err := os.MkdirAll(projectName, 0755); err != nil {
+	if err := os.MkdirAll(projectDir, 0755); err != nil {
 		return fmt.Errorf("failed to create project directory: %w", err)
 	}
 
 	// Generate project structure
-	dirs := []string{
-		filepath.Join(projectName, "cmd", "app"),
-		filepath.Join(projectName, "worker", "python"),
-		filepath.Join(projectName, "api"),
+	projectDirs := []string{
+		filepath.Join(projectDir, "cmd", "app"),
+		filepath.Join(projectDir, "worker", "python"),
+		filepath.Join(projectDir, "api"),
 	}
 
-	for _, dir := range dirs {
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			return fmt.Errorf("failed to create directory %s: %w", dir, err)
+	for _, subdir := range projectDirs {
+		if err := os.MkdirAll(subdir, 0755); err != nil {
+			return fmt.Errorf("failed to create directory %s: %w", subdir, err)
 		}
 	}
 
 	// Template data
-	data := struct {
+	templateData := struct {
 		ProjectName string
 		GoModule    string
 		Version     string
 	}{
-		ProjectName: filepath.Base(projectName),
+		ProjectName: filepath.Base(projectDir),
 		GoModule:    goModule,
 		Version:     version,
 	}
 
 	// Generate files from templates
-	files := map[string]string{
-		"templates/go.mod.tmpl":           filepath.Join(projectName, "go.mod"),
-		"templates/main.go.tmpl":          filepath.Join(projectName, "cmd", "app", "main.go"),
-		"templates/worker.py.tmpl":        filepath.Join(projectName, "worker", "python", "worker.py"),
-		"templates/requirements.txt.tmpl": filepath.Join(projectName, "worker", "python", "requirements.txt"),
-		"templates/README.md.tmpl":        filepath.Join(projectName, "README.md"),
-		"templates/Makefile.tmpl":         filepath.Join(projectName, "Makefile"),
+	templateOutputs := map[string]string{
+		"templates/go.mod.tmpl":           filepath.Join(projectDir, "go.mod"),
+		"templates/main.go.tmpl":          filepath.Join(projectDir, "cmd", "app", "main.go"),
+		"templates/worker.py.tmpl":        filepath.Join(projectDir, "worker", "python", "worker.py"),
+		"templates/requirements.txt.tmpl": filepath.Join(projectDir, "worker", "python", "requirements.txt"),
+		"templates/README.md.tmpl":        filepath.Join(projectDir, "README.md"),
+		"templates/Makefile.tmpl":         filepath.Join(projectDir, "Makefile"),
 	}
 
-	for tmplPath, outPath := range files {
-		if err := generateFromTemplate(tmplPath, outPath, data); err != nil {
-			return fmt.Errorf("failed to generate %s: %w", outPath, err)
+	for templatePath, outputPath := range templateOutputs {
+		if err := renderProjectFile(templatePath, outputPath, templateData); err != nil {
+			return fmt.Errorf("failed to generate %s: %w", outputPath, err)
 		}
 	}
 
-	fmt.Printf("✅ Created PyProc project: %s\n", projectName)
+	fmt.Printf("✅ Created PyProc project: %s\n", projectDir)
 	fmt.Printf("\nNext steps:\n")
-	fmt.Printf("  cd %s\n", projectName)
+	fmt.Printf("  cd %s\n", projectDir)
 	fmt.Printf("  go mod tidy\n")
 	fmt.Printf("  pip install -r worker/python/requirements.txt\n")
 	fmt.Printf("  make run\n")
@@ -133,7 +133,7 @@ func runScaffold(cmd *cobra.Command, args []string) error {
 	name, _ := cmd.Flags().GetString("name")
 	output, _ := cmd.Flags().GetString("output")
 
-	data := struct {
+	templateData := struct {
 		Name string
 	}{
 		Name: name,
@@ -141,47 +141,47 @@ func runScaffold(cmd *cobra.Command, args []string) error {
 
 	switch scaffoldType {
 	case "go", "golang":
-		outPath := filepath.Join(output, fmt.Sprintf("%s_client.go", name))
-		return generateFromTemplate("templates/scaffold_go.tmpl", outPath, data)
+		outputPath := filepath.Join(output, fmt.Sprintf("%s_client.go", name))
+		return renderProjectFile("templates/scaffold_go.tmpl", outputPath, templateData)
 
 	case "python", "py":
-		outPath := filepath.Join(output, fmt.Sprintf("%s_worker.py", name))
-		return generateFromTemplate("templates/scaffold_python.tmpl", outPath, data)
+		outputPath := filepath.Join(output, fmt.Sprintf("%s_worker.py", name))
+		return renderProjectFile("templates/scaffold_python.tmpl", outputPath, templateData)
 
 	default:
 		return fmt.Errorf("unknown scaffold type: %s (use 'go' or 'python')", scaffoldType)
 	}
 }
 
-func generateFromTemplate(tmplPath, outPath string, data interface{}) error {
+func renderProjectFile(templatePath, outputPath string, templateData interface{}) error {
 	// Read template from embedded files
-	tmplContent, err := templates.ReadFile(tmplPath)
+	templateSource, err := templates.ReadFile(templatePath)
 	if err != nil {
 		return fmt.Errorf("failed to read template: %w", err)
 	}
 
 	// Parse and execute template
-	tmpl, err := template.New(filepath.Base(tmplPath)).Parse(string(tmplContent))
+	fileTemplate, err := template.New(filepath.Base(templatePath)).Parse(string(templateSource))
 	if err != nil {
 		return fmt.Errorf("failed to parse template: %w", err)
 	}
 
 	// Execute template
-	var out bytes.Buffer
-	if err := tmpl.Execute(&out, data); err != nil {
+	var renderedTemplate bytes.Buffer
+	if err := fileTemplate.Execute(&renderedTemplate, templateData); err != nil {
 		return fmt.Errorf("failed to execute template: %w", err)
 	}
-	content := out.Bytes()
-	if filepath.Ext(outPath) == ".go" {
-		if content, err = format.Source(content); err != nil {
+	generatedSource := renderedTemplate.Bytes()
+	if filepath.Ext(outputPath) == ".go" {
+		if generatedSource, err = format.Source(generatedSource); err != nil {
 			return fmt.Errorf("failed to format generated code: %w", err)
 		}
 	}
 
-	if err := os.WriteFile(outPath, content, 0644); err != nil {
+	if err := os.WriteFile(outputPath, generatedSource, 0644); err != nil {
 		return fmt.Errorf("failed to write output file: %w", err)
 	}
 
-	fmt.Printf("Generated: %s\n", outPath)
+	fmt.Printf("Generated: %s\n", outputPath)
 	return nil
 }
