@@ -24,7 +24,7 @@ func BenchmarkPool(b *testing.B) {
 }
 
 func benchmarkPredictions(b *testing.B, workerCount, maxInFlight int) {
-	predict := predictionCall(benchmarkPool(b, workerCount, maxInFlight))
+	predict := newPredictionCall(benchmarkPool(b, workerCount, maxInFlight))
 	for b.Loop() {
 		if err := predict(); err != nil {
 			b.Fatal(err)
@@ -38,7 +38,7 @@ func BenchmarkPoolParallel(b *testing.B) {
 	for _, workerCount := range []int{2, 4, 8} {
 		b.Run(fmt.Sprintf("workers=%d", workerCount), func(b *testing.B) {
 			pool := benchmarkPool(b, workerCount, 20)
-			benchmarkParallelCalls(b, predictionCall(pool))
+			benchmarkParallelCalls(b, newPredictionCall(pool))
 		})
 	}
 }
@@ -49,9 +49,9 @@ func BenchmarkPoolThroughput(b *testing.B) {
 		name    string
 		newCall func(*pyproc.Pool) func() error
 	}{
-		{"small_payload", predictionCall},
-		{"medium_payload", batchCall},
-		{"large_payload", statsCall},
+		{"small_payload", newPredictionCall},
+		{"medium_payload", newBatchCall},
+		{"large_payload", newStatsCall},
 	} {
 		b.Run(workload.name, func(b *testing.B) {
 			pool := benchmarkPool(b, 4, 10)
@@ -77,11 +77,11 @@ func benchmarkParallelCalls(b *testing.B, callWorker func() error) {
 
 // BenchmarkPoolLatency reports percentiles for the same workload as CI.
 func BenchmarkPoolLatency(b *testing.B) {
-	benchmarkLatency(b)
+	benchmarkPredictionLatency(b)
 }
 
 // Each call gets a fresh response so a missing result cannot reuse a prior one.
-func predictionCall(pool *pyproc.Pool) func() error {
+func newPredictionCall(pool *pyproc.Pool) func() error {
 	predictionRequest := map[string]any{"value": 42}
 	return func() error {
 		var predictionResponse map[string]any
@@ -95,8 +95,8 @@ func predictionCall(pool *pyproc.Pool) func() error {
 	}
 }
 
-func batchCall(pool *pyproc.Pool) func() error {
-	batchRequest := map[string]any{"values": generateNumbers(10)}
+func newBatchCall(pool *pyproc.Pool) func() error {
+	batchRequest := map[string]any{"values": makeBenchmarkNumbers(10)}
 	doubledValues := []int{2, 4, 6, 8, 10, 12, 14, 16, 18, 20}
 	return func() error {
 		var batchResponse struct {
@@ -114,8 +114,8 @@ func batchCall(pool *pyproc.Pool) func() error {
 	}
 }
 
-func statsCall(pool *pyproc.Pool) func() error {
-	statsRequest := map[string]any{"numbers": generateNumbers(100)}
+func newStatsCall(pool *pyproc.Pool) func() error {
+	statsRequest := map[string]any{"numbers": makeBenchmarkNumbers(100)}
 	type stats struct {
 		Count int     `json:"count"`
 		Mean  float64 `json:"mean"`
@@ -136,7 +136,7 @@ func statsCall(pool *pyproc.Pool) func() error {
 	}
 }
 
-func generateNumbers(count int) []int {
+func makeBenchmarkNumbers(count int) []int {
 	numbers := make([]int, count)
 	for i := range numbers {
 		numbers[i] = i + 1

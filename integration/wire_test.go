@@ -20,7 +20,7 @@ type wireResponse struct {
 	Error string  `json:"error" msgpack:"error"`
 }
 
-func exchange(t *testing.T, socketPath string, codec pyproc.Codec, encodedRequest []byte) wireResponse {
+func exchangeWireFrame(t *testing.T, socketPath string, codec pyproc.Codec, encodedRequest []byte) wireResponse {
 	t.Helper()
 	conn, err := net.DialTimeout("unix", socketPath, 5*time.Second)
 	if err != nil {
@@ -72,7 +72,7 @@ func TestWire(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			worker := pyproc.NewWorker(workerConfig(t, string(codecCase.codec)), nil)
+			worker := pyproc.NewWorker(contractWorkerConfig(t, string(codecCase.codec)), nil)
 			if err := worker.Start(context.Background()); err != nil {
 				t.Fatal(err)
 			}
@@ -82,7 +82,7 @@ func TestWire(t *testing.T) {
 				}
 			})
 			socketPath := worker.GetSocketPath()
-			errorReply := exchange(t, socketPath, codec, codecCase.malformed)
+			errorReply := exchangeWireFrame(t, socketPath, codec, codecCase.malformed)
 			if *errorReply.ID != 0 || *errorReply.OK || errorReply.Error == "" {
 				t.Fatalf("expected malformed request error, got id=%d ok=%t error=%q", *errorReply.ID, *errorReply.OK, errorReply.Error)
 			}
@@ -96,7 +96,7 @@ func TestWire(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			squareReply := exchange(t, socketPath, codec, encodedRequest)
+			squareReply := exchangeWireFrame(t, socketPath, codec, encodedRequest)
 			if *squareReply.ID != requestID || !*squareReply.OK || squareReply.Body != 144 || squareReply.Error != "" {
 				t.Fatalf("unexpected response id=%d ok=%t body=%d error=%q", *squareReply.ID, *squareReply.OK, squareReply.Body, squareReply.Error)
 			}

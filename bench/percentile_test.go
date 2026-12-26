@@ -11,8 +11,8 @@ func TestCalculatePercentile(t *testing.T) {
 	// Both a floor-based index and an unsorted lookup give wrong results.
 	unsortedLatencies := []time.Duration{14, 18, 17, 11, 13, 12, 1, 19, 8, 9, 7, 2, 16, 5, 20, 6, 10, 15, 4, 3}
 	for _, percentileCase := range []struct {
-		p    float64
-		want time.Duration
+		percentile      float64
+		expectedLatency time.Duration
 	}{
 		{0, 1},
 		{50, 10},
@@ -20,9 +20,9 @@ func TestCalculatePercentile(t *testing.T) {
 		{99, 20},
 		{100, 20},
 	} {
-		latency := calculatePercentile(slices.Clone(unsortedLatencies), percentileCase.p)
-		if latency != percentileCase.want {
-			t.Errorf("p%g = %v, want %v", percentileCase.p, latency, percentileCase.want)
+		latency := calculatePercentile(slices.Clone(unsortedLatencies), percentileCase.percentile)
+		if latency != percentileCase.expectedLatency {
+			t.Errorf("p%g = %v, want %v", percentileCase.percentile, latency, percentileCase.expectedLatency)
 		}
 	}
 	if latency := calculatePercentile(nil, 50); latency != 0 {

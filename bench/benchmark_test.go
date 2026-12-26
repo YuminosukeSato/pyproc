@@ -33,7 +33,7 @@ func BenchmarkConcurrentRequests(b *testing.B) {
 	for _, callerCount := range []int{10, 50, 100} {
 		b.Run(fmt.Sprintf("Concurrency-%d", callerCount), func(b *testing.B) {
 			pool := benchmarkPool(b, 4, 10)
-			predict := predictionCall(pool)
+			predict := newPredictionCall(pool)
 			var callers sync.WaitGroup
 			b.ResetTimer()
 			for callerIndex := range min(callerCount, b.N) {
@@ -58,7 +58,7 @@ func BenchmarkPayloadSize(b *testing.B) {
 	for _, elementCount := range []int{100, 1000, 10000, 100000} {
 		b.Run(fmt.Sprintf("Size-%d", elementCount), func(b *testing.B) {
 			pool := benchmarkPool(b, 2, 10)
-			numbers := generateNumbers(elementCount)
+			numbers := makeBenchmarkNumbers(elementCount)
 			echoRequest := map[string]any{"data": numbers}
 			ctx := context.Background()
 
@@ -111,18 +111,18 @@ func BenchmarkCodecs(b *testing.B) {
 
 // BenchmarkTypedAPI benchmarks the generic typed API.
 func BenchmarkTypedAPI(b *testing.B) {
-	type Request struct {
+	type PredictInput struct {
 		Value int `json:"value"`
 	}
-	type Response struct {
+	type PredictOutput struct {
 		Result int `json:"result"`
 	}
 
 	pool := benchmarkPool(b, 2, 10)
 	ctx := context.Background()
-	predictionRequest := Request{Value: 42}
+	predictionRequest := PredictInput{Value: 42}
 	for b.Loop() {
-		predictionResponse, err := pyproc.CallTyped[Request, Response](ctx, pool, "predict", predictionRequest)
+		predictionResponse, err := pyproc.CallTyped[PredictInput, PredictOutput](ctx, pool, "predict", predictionRequest)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -134,12 +134,12 @@ func BenchmarkTypedAPI(b *testing.B) {
 
 // BenchmarkLatencyPercentiles reports end-to-end call latency for CI.
 func BenchmarkLatencyPercentiles(b *testing.B) {
-	benchmarkLatency(b)
+	benchmarkPredictionLatency(b)
 }
 
-func benchmarkLatency(b *testing.B) {
+func benchmarkPredictionLatency(b *testing.B) {
 	pool := benchmarkPool(b, 4, 10)
-	predict := predictionCall(pool)
+	predict := newPredictionCall(pool)
 	latencies := make([]time.Duration, b.N)
 
 	b.ResetTimer()
@@ -182,7 +182,7 @@ func benchmarkPool(b *testing.B, workerCount, maxInFlight int) *pyproc.Pool {
 			b.Errorf("remove socket directory: %v", err)
 		}
 	})
-	pool := startPool(b, workerCount, maxInFlight, filepath.Join(socketDir, "pool"))
+	pool := startBenchmarkPool(b, workerCount, maxInFlight, filepath.Join(socketDir, "pool"))
 	b.Cleanup(func() {
 		if err := pool.Shutdown(context.Background()); err != nil {
 			b.Errorf("shut down benchmark pool: %v", err)
@@ -193,10 +193,10 @@ func benchmarkPool(b *testing.B, workerCount, maxInFlight int) *pyproc.Pool {
 
 func createTestPool(b *testing.B, workerCount int, socketPrefix string) *pyproc.Pool {
 	b.Helper()
-	return startPool(b, workerCount, 10, socketPrefix)
+	return startBenchmarkPool(b, workerCount, 10, socketPrefix)
 }
 
-func startPool(b *testing.B, workerCount, maxInFlight int, socketPrefix string) *pyproc.Pool {
+func startBenchmarkPool(b *testing.B, workerCount, maxInFlight int, socketPrefix string) *pyproc.Pool {
 	b.Helper()
 
 	poolOptions := pyproc.PoolOptions{

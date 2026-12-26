@@ -13,7 +13,7 @@ import (
 	"github.com/YuminosukeSato/pyproc/pkg/pyproc"
 )
 
-func workerConfig(t *testing.T, codecType string) pyproc.WorkerConfig {
+func contractWorkerConfig(t *testing.T, codecType string) pyproc.WorkerConfig {
 	t.Helper()
 	// Keep the full path below Darwin's 104-byte sockaddr_un limit even
 	// when TMPDIR and the test name are long. MkdirTemp creates a private directory.
@@ -35,11 +35,11 @@ func workerConfig(t *testing.T, codecType string) pyproc.WorkerConfig {
 	}
 }
 
-func startPool(t *testing.T, workerCount int) *pyproc.Pool {
+func startContractPool(t *testing.T, workerCount int) *pyproc.Pool {
 	t.Helper()
 	pool, err := pyproc.NewPool(pyproc.PoolOptions{
 		Config:       pyproc.PoolConfig{Workers: workerCount},
-		WorkerConfig: workerConfig(t, "auto"),
+		WorkerConfig: contractWorkerConfig(t, "auto"),
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +61,7 @@ func startPool(t *testing.T, workerCount int) *pyproc.Pool {
 
 // TestPoolCalls checks typed and untyped calls against one Python process.
 func TestPoolCalls(t *testing.T) {
-	pool := startPool(t, 1)
+	pool := startContractPool(t, 1)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
@@ -102,7 +102,7 @@ func TestPoolCalls(t *testing.T) {
 
 // TestConcurrentCalls verifies that results and exceptions retain input order.
 func TestConcurrentCalls(t *testing.T) {
-	pool := startPool(t, 2)
+	pool := startContractPool(t, 2)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
