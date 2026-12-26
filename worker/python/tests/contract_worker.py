@@ -7,25 +7,25 @@ from pyproc_worker import expose, run_worker
 
 
 @expose
-def echo(body: dict[str, Any]) -> dict[str, Any]:
+def echo(request_payload: dict[str, Any]) -> dict[str, Any]:
     """Return a structured request unchanged.
 
     Args:
-        body: Object decoded by the worker.
+        request_payload: Object decoded by the worker.
 
     Returns:
         The same object for comparison by the Go client.
 
     """
-    return body
+    return request_payload
 
 
 @expose
-def square(value: int) -> int:
+def square(operand: int) -> int:
     """Square a nonnegative integer.
 
     Args:
-        value: Operand supplied by the caller.
+        operand: Operand supplied by the caller.
 
     Returns:
         The square of the operand.
@@ -34,24 +34,24 @@ def square(value: int) -> int:
         ValueError: If the operand is negative.
 
     """
-    if value < 0:
+    if operand < 0:
         raise ValueError("negative operand")
-    return value * value
+    return operand * operand
 
 
 @expose
-def delayed(value: int) -> int:
+def delayed(late_reply: int) -> int:
     """Finish after the caller's deadline.
 
     Args:
-        value: Value for the late response.
+        late_reply: Value for the late response.
 
     Returns:
         The original value.
 
     """
     time.sleep(0.5)
-    return value
+    return late_reply
 
 
 if __name__ == "__main__":
