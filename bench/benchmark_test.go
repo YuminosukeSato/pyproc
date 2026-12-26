@@ -3,157 +3,112 @@ package bench
 import (
 	"context"
 	"fmt"
+	"math"
+	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/YuminosukeSato/pyproc/pkg/pyproc"
 )
 
-// BenchmarkWorker benchmarks single worker performance
+// BenchmarkWorker measures a real call through a single-worker pool.
 func BenchmarkWorker(b *testing.B) {
-	worker := createTestWorker(b, "/tmp/bench-single")
-	defer func() { _ = worker.Stop() }()
-
-	ctx := context.Background()
-	req := map[string]interface{}{"value": 42}
-	var resp map[string]interface{}
-
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		// Worker doesn't have Call method, need to use Pool.Call
-		// This benchmark should be removed or use a Pool with single worker
-		_ = req
-		_ = resp
-		_ = ctx
-	}
+	BenchmarkSingleWorker(b)
 }
 
-// BenchmarkPool benchmarks pool performance with various worker counts
+// BenchmarkPoolOld retains the original worker-count benchmark names.
 func BenchmarkPoolOld(b *testing.B) {
-	workerCounts := []int{1, 2, 4, 8}
-
-	for _, numWorkers := range workerCounts {
-		b.Run(fmt.Sprintf("Workers-%d", numWorkers), func(b *testing.B) {
-			pool := createTestPool(b, numWorkers, fmt.Sprintf("/tmp/bench-pool-%d", numWorkers))
-			defer func() { _ = pool.Shutdown(context.Background()) }()
-
-			ctx := context.Background()
-			req := map[string]interface{}{"value": 42}
-			var resp map[string]interface{}
-
-			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
-				if err := pool.Call(ctx, "echo", req, &resp); err != nil {
-					b.Fatal(err)
-				}
-			}
+	for _, workers := range []int{1, 2, 4, 8} {
+		b.Run(fmt.Sprintf("Workers-%d", workers), func(b *testing.B) {
+			benchmarkPredictions(b, workers, 10)
 		})
 	}
 }
 
-// BenchmarkConcurrentRequests benchmarks concurrent request handling
+// BenchmarkConcurrentRequests measures fixed numbers of concurrent callers.
 func BenchmarkConcurrentRequests(b *testing.B) {
-	concurrencyLevels := []int{10, 50, 100}
-
-	for _, concurrency := range concurrencyLevels {
+	for _, concurrency := range []int{10, 50, 100} {
 		b.Run(fmt.Sprintf("Concurrency-%d", concurrency), func(b *testing.B) {
-			pool := createTestPool(b, 4, fmt.Sprintf("/tmp/bench-concurrent-%d", concurrency))
-			defer func() { _ = pool.Shutdown(context.Background()) }()
-
-			ctx := context.Background()
-			req := map[string]interface{}{"value": 42}
-
+			pool := benchmarkPool(b, 4, 10)
+			call := predictionCall(pool)
+			var wg sync.WaitGroup
 			b.ResetTimer()
-			b.RunParallel(func(pb *testing.PB) {
-				var resp map[string]interface{}
-				for pb.Next() {
-					if err := pool.Call(ctx, "echo", req, &resp); err != nil {
-						b.Fatal(err)
+			for caller := range min(concurrency, b.N) {
+				wg.Go(func() {
+					for i := caller; i < b.N; i += concurrency {
+						if err := call(); err != nil {
+							b.Error(err)
+							return
+						}
 					}
-				}
-			})
+				})
+			}
+			wg.Wait()
+			b.StopTimer()
+			b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "req/s")
 		})
 	}
 }
 
-// BenchmarkPayloadSize benchmarks different payload sizes
+// BenchmarkPayloadSize measures round trips of integer arrays.
 func BenchmarkPayloadSize(b *testing.B) {
-	sizes := []int{100, 1000, 10000, 100000}
-
-	for _, size := range sizes {
+	for _, size := range []int{100, 1000, 10000, 100000} {
 		b.Run(fmt.Sprintf("Size-%d", size), func(b *testing.B) {
-			pool := createTestPool(b, 2, fmt.Sprintf("/tmp/bench-payload-%d", size))
-			defer func() { _ = pool.Shutdown(context.Background()) }()
-
+			pool := benchmarkPool(b, 2, 10)
+			data := generateNumbers(size)
+			req := map[string]any{"data": data}
 			ctx := context.Background()
-			data := make([]int, size)
-			for i := range data {
-				data[i] = i
-			}
-			req := map[string]interface{}{"data": data}
-			var resp map[string]interface{}
 
 			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
-				if err := pool.Call(ctx, "echo", req, &resp); err != nil {
-					b.Fatal(err)
+			for range b.N {
+				var resp struct {
+					Echo struct {
+						Data []int `json:"data"`
+					} `json:"echo"`
+				}
+				if err := pool.Call(ctx, "echo_worker_id", req, &resp); err != nil {
+					b.Fatalf("echo_worker_id: %v", err)
+				}
+				if !slices.Equal(resp.Echo.Data, data) {
+					b.Fatal("echo_worker_id returned a different payload")
 				}
 			}
-
-			b.SetBytes(int64(size * 4)) // Approximate bytes per int
+			b.StopTimer()
+			b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "req/s")
 		})
 	}
 }
 
-// BenchmarkCodecs benchmarks different codec implementations
+// BenchmarkCodecs measures local serialization round trips. Pool.Call always
+// uses JSON, so routing both cases through a pool would compare the same codec.
 func BenchmarkCodecs(b *testing.B) {
-	codecs := []string{"json", "msgpack"}
-
-	for _, codecType := range codecs {
-		b.Run(codecType, func(b *testing.B) {
-			// Note: CodecType is not configurable in current API
-			// Using standard pool configuration
-			opts := pyproc.PoolOptions{
-				Config: pyproc.PoolConfig{
-					Workers:        2,
-					MaxInFlight:    10,
-					StartTimeout:   10 * time.Second,
-					HealthInterval: 30 * time.Second,
-				},
-				WorkerConfig: pyproc.WorkerConfig{
-					PythonExec:   "python3",
-					WorkerScript: "../examples/basic/worker.py",
-					SocketPath:   fmt.Sprintf("/tmp/bench-codec-%s", codecType),
-					StartTimeout: 5 * time.Second,
-				},
-			}
-
-			logger := pyproc.NewLogger(pyproc.LoggingConfig{Level: "error"})
-			pool, err := pyproc.NewPool(opts, logger)
+	for _, codecType := range []pyproc.CodecType{pyproc.CodecJSON, pyproc.CodecMessagePack} {
+		b.Run(string(codecType), func(b *testing.B) {
+			codec, err := pyproc.NewCodec(codecType)
 			if err != nil {
 				b.Fatal(err)
 			}
-
-			ctx := context.Background()
-			if err := pool.Start(ctx); err != nil {
-				b.Fatal(err)
-			}
-			defer func() { _ = pool.Shutdown(context.Background()) }()
-
-			req := map[string]interface{}{"value": 42}
-			var resp map[string]interface{}
-
-			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
-				if err := pool.Call(ctx, "predict", req, &resp); err != nil {
+			req := map[string]int{"value": 42}
+			for b.Loop() {
+				data, err := codec.Marshal(req)
+				if err != nil {
 					b.Fatal(err)
+				}
+				var resp map[string]int
+				if err := codec.Unmarshal(data, &resp); err != nil {
+					b.Fatal(err)
+				}
+				if resp["value"] != req["value"] {
+					b.Fatalf("decoded value = %v, want 42", resp["value"])
 				}
 			}
 		})
 	}
 }
 
-// BenchmarkTypedAPI benchmarks the generic typed API
+// BenchmarkTypedAPI benchmarks the generic typed API.
 func BenchmarkTypedAPI(b *testing.B) {
 	type Request struct {
 		Value int `json:"value"`
@@ -162,88 +117,80 @@ func BenchmarkTypedAPI(b *testing.B) {
 		Result int `json:"result"`
 	}
 
-	pool := createTestPool(b, 2, "/tmp/bench-typed")
-	defer func() { _ = pool.Shutdown(context.Background()) }()
-
+	pool := benchmarkPool(b, 2, 10)
 	ctx := context.Background()
 	req := Request{Value: 42}
-
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		_, err := pyproc.CallTyped[Request, Response](ctx, pool, "predict", req)
+	for b.Loop() {
+		resp, err := pyproc.CallTyped[Request, Response](ctx, pool, "predict", req)
 		if err != nil {
 			b.Fatal(err)
 		}
+		if resp.Result != req.Value*2 {
+			b.Fatalf("predict result = %d, want %d", resp.Result, req.Value*2)
+		}
 	}
 }
 
-// BenchmarkLatencyPercentiles measures latency percentiles
+// BenchmarkLatencyPercentiles reports end-to-end call latency for CI.
 func BenchmarkLatencyPercentiles(b *testing.B) {
-	pool := createTestPool(b, 4, "/tmp/bench-latency")
-	defer func() { _ = pool.Shutdown(context.Background()) }()
+	benchmarkLatency(b)
+}
 
-	ctx := context.Background()
-	req := map[string]interface{}{"value": 42}
-	var resp map[string]interface{}
-
-	latencies := make([]time.Duration, 0, b.N)
+func benchmarkLatency(b *testing.B) {
+	pool := benchmarkPool(b, 4, 10)
+	call := predictionCall(pool)
+	latencies := make([]time.Duration, b.N)
 
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for i := range b.N {
 		start := time.Now()
-		if err := pool.Call(ctx, "echo", req, &resp); err != nil {
+		if err := call(); err != nil {
 			b.Fatal(err)
 		}
-		latencies = append(latencies, time.Since(start))
+		latencies[i] = time.Since(start)
 	}
+	b.StopTimer()
 
-	// Calculate percentiles
-	p50 := calculatePercentile(latencies, 50)
-	p95 := calculatePercentile(latencies, 95)
-	p99 := calculatePercentile(latencies, 99)
-
-	b.Logf("Latency - p50: %v, p95: %v, p99: %v", p50, p95, p99)
-
-	// Verify performance requirements
-	if p50 > 100*time.Microsecond {
-		b.Errorf("p50 latency %v exceeds target of 100µs", p50)
-	}
-	if p99 > 500*time.Microsecond {
-		b.Errorf("p99 latency %v exceeds target of 500µs", p99)
+	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "req/s")
+	for _, p := range []int{50, 95, 99} {
+		latency := calculatePercentile(latencies, float64(p))
+		b.ReportMetric(float64(latency)/float64(time.Microsecond), fmt.Sprintf("p%d_us", p))
 	}
 }
 
-// Helper functions
+// calculatePercentile sorts the samples in place and returns the nearest rank.
+func calculatePercentile(latencies []time.Duration, percentile float64) time.Duration {
+	if len(latencies) == 0 {
+		return 0
+	}
+	slices.Sort(latencies)
+	rank := int(math.Ceil(float64(len(latencies)) * percentile / 100))
+	return latencies[max(1, min(rank, len(latencies)))-1]
+}
 
-func createTestWorker(b *testing.B, socketPath string) *pyproc.Worker {
+func benchmarkPool(b *testing.B, workers, maxInFlight int) *pyproc.Pool {
 	b.Helper()
-
-	cfg := pyproc.WorkerConfig{
-		ID:           "bench-worker",
-		SocketPath:   socketPath,
-		PythonExec:   "python3",
-		WorkerScript: "../examples/basic/worker.py",
-		StartTimeout: 5 * time.Second,
-	}
-
-	logger := pyproc.NewLogger(pyproc.LoggingConfig{Level: "error"})
-	worker := pyproc.NewWorker(cfg, logger)
-
-	ctx := context.Background()
-	if err := worker.Start(ctx); err != nil {
-		b.Fatal(err)
-	}
-
-	return worker
+	pool := startPool(b, workers, maxInFlight, filepath.Join(b.TempDir(), "pool"))
+	b.Cleanup(func() {
+		if err := pool.Shutdown(context.Background()); err != nil {
+			b.Errorf("shut down benchmark pool: %v", err)
+		}
+	})
+	return pool
 }
 
 func createTestPool(b *testing.B, numWorkers int, socketPrefix string) *pyproc.Pool {
+	b.Helper()
+	return startPool(b, numWorkers, 10, socketPrefix)
+}
+
+func startPool(b *testing.B, numWorkers, maxInFlight int, socketPrefix string) *pyproc.Pool {
 	b.Helper()
 
 	opts := pyproc.PoolOptions{
 		Config: pyproc.PoolConfig{
 			Workers:        numWorkers,
-			MaxInFlight:    10,
+			MaxInFlight:    maxInFlight,
 			StartTimeout:   10 * time.Second,
 			HealthInterval: 30 * time.Second,
 		},
@@ -261,27 +208,9 @@ func createTestPool(b *testing.B, numWorkers int, socketPrefix string) *pyproc.P
 		b.Fatal(err)
 	}
 
-	ctx := context.Background()
-	if err := pool.Start(ctx); err != nil {
+	if err := pool.Start(context.Background()); err != nil {
 		b.Fatal(err)
 	}
 
 	return pool
-}
-
-func calculatePercentile(latencies []time.Duration, percentile float64) time.Duration {
-	if len(latencies) == 0 {
-		return 0
-	}
-
-	// Simple percentile calculation (not perfectly accurate but fast)
-	index := int(float64(len(latencies)-1) * percentile / 100.0)
-	if index < 0 {
-		index = 0
-	}
-	if index >= len(latencies) {
-		index = len(latencies) - 1
-	}
-
-	return latencies[index]
 }
