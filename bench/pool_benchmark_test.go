@@ -16,17 +16,17 @@ func BenchmarkSingleWorker(b *testing.B) {
 
 // BenchmarkPool benchmarks the pool with multiple workers.
 func BenchmarkPool(b *testing.B) {
-	for _, workers := range []int{1, 2, 4, 8} {
-		b.Run(fmt.Sprintf("workers=%d", workers), func(b *testing.B) {
-			benchmarkPredictions(b, workers, 10)
+	for _, workerCount := range []int{1, 2, 4, 8} {
+		b.Run(fmt.Sprintf("workers=%d", workerCount), func(b *testing.B) {
+			benchmarkPredictions(b, workerCount, 10)
 		})
 	}
 }
 
-func benchmarkPredictions(b *testing.B, workers, maxInFlight int) {
-	call := predictionCall(benchmarkPool(b, workers, maxInFlight))
+func benchmarkPredictions(b *testing.B, workerCount, maxInFlight int) {
+	predict := predictionCall(benchmarkPool(b, workerCount, maxInFlight))
 	for b.Loop() {
-		if err := call(); err != nil {
+		if err := predict(); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -35,9 +35,9 @@ func benchmarkPredictions(b *testing.B, workers, maxInFlight int) {
 
 // BenchmarkPoolParallel benchmarks parallel requests to the pool.
 func BenchmarkPoolParallel(b *testing.B) {
-	for _, workers := range []int{2, 4, 8} {
-		b.Run(fmt.Sprintf("workers=%d", workers), func(b *testing.B) {
-			pool := benchmarkPool(b, workers, 20)
+	for _, workerCount := range []int{2, 4, 8} {
+		b.Run(fmt.Sprintf("workers=%d", workerCount), func(b *testing.B) {
+			pool := benchmarkPool(b, workerCount, 20)
 			benchmarkParallelCalls(b, predictionCall(pool))
 		})
 	}
@@ -45,7 +45,7 @@ func BenchmarkPoolParallel(b *testing.B) {
 
 // BenchmarkPoolThroughput measures throughput with various payloads.
 func BenchmarkPoolThroughput(b *testing.B) {
-	for _, tc := range []struct {
+	for _, workload := range []struct {
 		name    string
 		newCall func(*pyproc.Pool) func() error
 	}{
@@ -53,18 +53,18 @@ func BenchmarkPoolThroughput(b *testing.B) {
 		{"medium_payload", batchCall},
 		{"large_payload", statsCall},
 	} {
-		b.Run(tc.name, func(b *testing.B) {
+		b.Run(workload.name, func(b *testing.B) {
 			pool := benchmarkPool(b, 4, 10)
-			benchmarkParallelCalls(b, tc.newCall(pool))
+			benchmarkParallelCalls(b, workload.newCall(pool))
 		})
 	}
 }
 
-func benchmarkParallelCalls(b *testing.B, call func() error) {
+func benchmarkParallelCalls(b *testing.B, callWorker func() error) {
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			if err := call(); err != nil {
+			if err := callWorker(); err != nil {
 				// FailNow may only run in the benchmark's own goroutine.
 				b.Error(err)
 				return
@@ -82,40 +82,40 @@ func BenchmarkPoolLatency(b *testing.B) {
 
 // Each call gets a fresh response so a missing result cannot reuse a prior one.
 func predictionCall(pool *pyproc.Pool) func() error {
-	input := map[string]any{"value": 42}
+	predictionRequest := map[string]any{"value": 42}
 	return func() error {
-		var output map[string]any
-		if err := pool.Call(context.Background(), "predict", input, &output); err != nil {
+		var predictionResponse map[string]any
+		if err := pool.Call(context.Background(), "predict", predictionRequest, &predictionResponse); err != nil {
 			return fmt.Errorf("predict: %w", err)
 		}
-		if output["result"] != float64(84) {
-			return fmt.Errorf("predict result = %v, want 84", output["result"])
+		if predictionResponse["result"] != float64(84) {
+			return fmt.Errorf("predict result = %v, want 84", predictionResponse["result"])
 		}
 		return nil
 	}
 }
 
 func batchCall(pool *pyproc.Pool) func() error {
-	input := map[string]any{"values": generateNumbers(10)}
-	want := []int{2, 4, 6, 8, 10, 12, 14, 16, 18, 20}
+	batchRequest := map[string]any{"values": generateNumbers(10)}
+	doubledValues := []int{2, 4, 6, 8, 10, 12, 14, 16, 18, 20}
 	return func() error {
-		var output struct {
+		var batchResponse struct {
 			Results []int `json:"results"`
 			Count   int   `json:"count"`
 			Sum     int   `json:"sum"`
 		}
-		if err := pool.Call(context.Background(), "process_batch", input, &output); err != nil {
+		if err := pool.Call(context.Background(), "process_batch", batchRequest, &batchResponse); err != nil {
 			return fmt.Errorf("process_batch: %w", err)
 		}
-		if !slices.Equal(output.Results, want) || output.Count != len(want) || output.Sum != 110 {
-			return fmt.Errorf("process_batch returned unexpected results: %+v", output)
+		if !slices.Equal(batchResponse.Results, doubledValues) || batchResponse.Count != len(doubledValues) || batchResponse.Sum != 110 {
+			return fmt.Errorf("process_batch returned unexpected results: %+v", batchResponse)
 		}
 		return nil
 	}
 }
 
 func statsCall(pool *pyproc.Pool) func() error {
-	input := map[string]any{"numbers": generateNumbers(100)}
+	statsRequest := map[string]any{"numbers": generateNumbers(100)}
 	type stats struct {
 		Count int     `json:"count"`
 		Mean  float64 `json:"mean"`
@@ -123,21 +123,21 @@ func statsCall(pool *pyproc.Pool) func() error {
 		Max   int     `json:"max"`
 		Sum   int     `json:"sum"`
 	}
-	want := stats{Count: 100, Mean: 50.5, Min: 1, Max: 100, Sum: 5050}
+	wantStats := stats{Count: 100, Mean: 50.5, Min: 1, Max: 100, Sum: 5050}
 	return func() error {
-		var output stats
-		if err := pool.Call(context.Background(), "compute_stats", input, &output); err != nil {
+		var statsResponse stats
+		if err := pool.Call(context.Background(), "compute_stats", statsRequest, &statsResponse); err != nil {
 			return fmt.Errorf("compute_stats: %w", err)
 		}
-		if output != want {
-			return fmt.Errorf("compute_stats returned %+v, want %+v", output, want)
+		if statsResponse != wantStats {
+			return fmt.Errorf("compute_stats returned %+v, want %+v", statsResponse, wantStats)
 		}
 		return nil
 	}
 }
 
-func generateNumbers(n int) []int {
-	numbers := make([]int, n)
+func generateNumbers(count int) []int {
+	numbers := make([]int, count)
 	for i := range numbers {
 		numbers[i] = i + 1
 	}
