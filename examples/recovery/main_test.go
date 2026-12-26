@@ -34,20 +34,20 @@ func TestRecovery(t *testing.T) {
 				}
 			})
 			t.Setenv("TMPDIR", tempRoot)
-			observed, err := drill(t.Context(), scenario.workersToFail)
+			observed, err := runRecoveryDrill(t.Context(), scenario.workersToFail)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Logf("observed %+v", observed)
-			if observed.Healthy != workerCount-scenario.workersToFail ||
-				observed.Readiness != scenario.wantReadiness ||
+			if observed.HealthyWorkers != workerCount-scenario.workersToFail ||
+				observed.ReadinessHTTP != scenario.wantReadiness ||
 				observed.ProbeOutcome != scenario.wantProbeOutcome {
 				t.Fatalf("unexpected behavior after worker loss: %+v", observed)
 			}
 			if observed.MaxFaultCallUS > 200_000 || observed.ProbeUS > 200_000 {
 				t.Fatalf("caller budget exceeded: %+v", observed)
 			}
-			for _, workerPIDs := range [][]int{observed.Initial, observed.Replacement} {
+			for _, workerPIDs := range [][]int{observed.InitialPIDs, observed.ReplacementPIDs} {
 				if len(workerPIDs) != workerCount || workerPIDs[0] <= 0 || workerPIDs[1] <= 0 || workerPIDs[0] == workerPIDs[1] {
 					t.Fatalf("expected two distinct worker PIDs, got %v", workerPIDs)
 				}
@@ -58,7 +58,7 @@ func TestRecovery(t *testing.T) {
 				observed.RebuildStartedUS < observed.DetectedUS || observed.WarmedUS <= observed.RebuildStartedUS {
 				t.Fatalf("invalid recovery timeline: %+v", observed)
 			}
-			if observed.InitialCleanup.Reaped != workerCount || observed.ReplacementCleanup.Reaped != workerCount ||
+			if observed.InitialCleanup.ReapedWorkers != workerCount || observed.ReplacementCleanup.ReapedWorkers != workerCount ||
 				len(observed.InitialCleanup.StaleSockets) != scenario.workersToFail ||
 				len(observed.ReplacementCleanup.StaleSockets) != 0 {
 				t.Fatalf("unexpected cleanup before removing private directory: %+v", observed)
@@ -72,17 +72,17 @@ func TestRecovery(t *testing.T) {
 }
 
 func TestRejectInvalidWarmup(t *testing.T) {
-	validReply := reply{ID: 10, Result: 220, PID: 123, Generation: "replacement"}
-	if err := validReply.check(10, "replacement"); err != nil {
+	validReply := probeReply{ID: 10, Result: 220, PID: 123, Generation: "replacement"}
+	if err := validReply.verifyReply(10, "replacement"); err != nil {
 		t.Fatal(err)
 	}
-	for _, invalidReply := range []reply{
+	for _, invalidReply := range []probeReply{
 		{11, 220, 123, "replacement"},
 		{10, 222, 123, "replacement"},
 		{10, 220, 0, "replacement"},
 		{10, 220, 123, "initial"},
 	} {
-		if err := invalidReply.check(10, "replacement"); err == nil {
+		if err := invalidReply.verifyReply(10, "replacement"); err == nil {
 			t.Fatalf("accepted invalid warm-up result: %+v", invalidReply)
 		}
 	}
@@ -91,7 +91,7 @@ func TestRejectInvalidWarmup(t *testing.T) {
 func TestObservationCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := observeLoss(ctx, nil, time.Now(), &report{Failed: workerCount}); !errors.Is(err, context.Canceled) {
+	if err := waitForWorkerLoss(ctx, nil, time.Now(), &recoveryReport{FailedWorkers: workerCount}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected cancelled observation, got %v", err)
 	}
 }
@@ -99,7 +99,7 @@ func TestObservationCancelled(t *testing.T) {
 func TestCheckCall(t *testing.T) {
 	noHealthyWorkersErr := errors.New("no healthy workers available")
 	for _, scenario := range []struct {
-		wantOutcome  expectation
+		wantOutcome  expectedCallOutcome
 		callErr      error
 		wantAccepted bool
 	}{
@@ -116,7 +116,7 @@ func TestCheckCall(t *testing.T) {
 		{wantUnavailable, errors.New("python worker error: no healthy workers available"), false},
 		{wantUnavailable, errors.New("pool is shut down"), false},
 	} {
-		if err := checkCall(scenario.callErr, scenario.wantOutcome); (err == nil) != scenario.wantAccepted {
+		if err := verifyCallOutcome(scenario.callErr, scenario.wantOutcome); (err == nil) != scenario.wantAccepted {
 			t.Errorf("checkCall(%v, %v) = %v, want valid=%t",
 				scenario.callErr, scenario.wantOutcome, err, scenario.wantAccepted)
 		}
