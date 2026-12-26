@@ -46,20 +46,20 @@ type workerHandle interface {
 
 // Pool manages multiple Python workers with load balancing
 type Pool struct {
-	opts            PoolOptions
-	logger          *Logger
-	workers         []*poolWorker
-	nextWorkerIndex atomic.Uint64
-	shutdown        atomic.Bool
-	started         atomic.Bool
-	activeCallsWG   sync.WaitGroup
-	callAdmissionMu sync.Mutex
-	healthMonitorWG sync.WaitGroup
+	opts               PoolOptions
+	logger             *Logger
+	workers            []*poolWorker
+	nextWorkerIndex    atomic.Uint64
+	hasShutdownStarted atomic.Bool
+	hasStarted         atomic.Bool
+	activeCallsWG      sync.WaitGroup
+	callAdmissionMu    sync.Mutex
+	healthMonitorWG    sync.WaitGroup
 
 	// Backpressure control
 	poolSlots       chan struct{}
 	workerSlotFreed chan struct{}
-	shutdownStarted chan struct{}
+	shutdownCh      chan struct{}
 
 	// Health monitoring
 	healthMu          sync.RWMutex
@@ -97,11 +97,11 @@ const cancelWriteTimeout = 100 * time.Millisecond
 
 // poolWorker wraps a Worker with connection pooling
 type poolWorker struct {
-	handle          workerHandle
-	idleConns       chan net.Conn
-	callSlots       chan struct{}
-	requestSequence atomic.Uint64
-	healthy         atomic.Bool
+	handle            workerHandle
+	idleConns         chan net.Conn
+	callSlots         chan struct{}
+	requestSequence   atomic.Uint64
+	passedHealthCheck atomic.Bool
 }
 
 // HealthStatus represents the health of the pool
@@ -142,7 +142,7 @@ func NewPool(opts PoolOptions, logger *Logger) (*Pool, error) {
 		workers:         make([]*poolWorker, opts.Config.Workers),
 		poolSlots:       make(chan struct{}, opts.Config.MaxInFlight),
 		workerSlotFreed: make(chan struct{}, opts.Config.Workers*opts.Config.MaxInFlightPerWorker),
-		shutdownStarted: make(chan struct{}),
+		shutdownCh:      make(chan struct{}),
 		activeRequests:  make(map[uint64]*activeRequest),
 	}
 
@@ -172,8 +172,8 @@ func newExternalPool(opts PoolOptions, logger *Logger) (*Pool, error) {
 		return nil, errors.New("ExternalSocketPaths must not be empty in ExternalMode")
 	}
 
-	numWorkers := len(opts.ExternalSocketPaths)
-	opts.Config.Workers = numWorkers
+	workerCount := len(opts.ExternalSocketPaths)
+	opts.Config.Workers = workerCount
 
 	if opts.Config.MaxInFlight <= 0 {
 		opts.Config.MaxInFlight = 10
@@ -192,10 +192,10 @@ func newExternalPool(opts PoolOptions, logger *Logger) (*Pool, error) {
 	pool := &Pool{
 		opts:            opts,
 		logger:          logger,
-		workers:         make([]*poolWorker, numWorkers),
+		workers:         make([]*poolWorker, workerCount),
 		poolSlots:       make(chan struct{}, opts.Config.MaxInFlight),
-		workerSlotFreed: make(chan struct{}, numWorkers*opts.Config.MaxInFlightPerWorker),
-		shutdownStarted: make(chan struct{}),
+		workerSlotFreed: make(chan struct{}, workerCount*opts.Config.MaxInFlightPerWorker),
+		shutdownCh:      make(chan struct{}),
 		activeRequests:  make(map[uint64]*activeRequest),
 	}
 
@@ -267,12 +267,12 @@ func (p *Pool) Start(ctx context.Context) error {
 	healthCtx, stopMonitor := context.WithCancel(context.Background())
 	p.stopHealthMonitor = stopMonitor
 	p.healthMonitorWG.Add(1)
-	go p.healthMonitor(healthCtx)
+	go p.monitorWorkerHealth(healthCtx)
 
 	// Initial health check
-	p.updateHealthStatus()
+	p.refreshWorkerHealth()
 
-	p.started.Store(true)
+	p.hasStarted.Store(true)
 	p.logger.Info("worker pool started successfully")
 	return nil
 }
@@ -295,7 +295,7 @@ func (p *Pool) Call(ctx context.Context, method string, input interface{}, outpu
 	}
 
 	p.callAdmissionMu.Lock()
-	if p.shutdown.Load() {
+	if p.hasShutdownStarted.Load() {
 		p.callAdmissionMu.Unlock()
 		err := errors.New("pool is shut down")
 		if span != nil {
@@ -319,7 +319,7 @@ func (p *Pool) Call(ctx context.Context, method string, input interface{}, outpu
 			span.SetStatus(codes.Error, err.Error())
 		}
 		return err
-	case <-p.shutdownStarted:
+	case <-p.shutdownCh:
 		err := errors.New("pool is shut down")
 		if span != nil {
 			span.RecordError(err)
@@ -328,7 +328,7 @@ func (p *Pool) Call(ctx context.Context, method string, input interface{}, outpu
 		return err
 	}
 
-	selectedWorker, workerIndex, err := p.acquireWorker(ctx)
+	selectedWorker, workerIndex, err := p.acquireWorkerSlot(ctx)
 	if err != nil {
 		if span != nil {
 			span.RecordError(err)
@@ -404,7 +404,7 @@ func (p *Pool) Call(ctx context.Context, method string, input interface{}, outpu
 		p.activeRequestsMu.Unlock()
 
 		// Return reusable connections to the pool unless shutdown has started.
-		if !skipConnCleanup && !p.shutdown.Load() {
+		if !skipConnCleanup && !p.hasShutdownStarted.Load() {
 			select {
 			case selectedWorker.idleConns <- conn:
 			default:
@@ -532,10 +532,10 @@ func (p *Pool) Call(ctx context.Context, method string, input interface{}, outpu
 
 // Shutdown gracefully shuts down all workers
 func (p *Pool) Shutdown(_ context.Context) error {
-	if !p.shutdown.CompareAndSwap(false, true) {
+	if !p.hasShutdownStarted.CompareAndSwap(false, true) {
 		return nil // Already shutting down
 	}
-	close(p.shutdownStarted)
+	close(p.shutdownCh)
 
 	p.logger.Info("shutting down worker pool")
 
@@ -585,7 +585,7 @@ func (p *Pool) signalWorkerSlotFreed() {
 	}
 }
 
-func (p *Pool) acquireWorker(ctx context.Context) (*poolWorker, int, error) {
+func (p *Pool) acquireWorkerSlot(ctx context.Context) (*poolWorker, int, error) {
 	workers := p.workers
 	if len(workers) == 0 {
 		return nil, -1, errors.New("no workers available")
@@ -598,7 +598,7 @@ func (p *Pool) acquireWorker(ctx context.Context) (*poolWorker, int, error) {
 		for offset := 0; offset < len(workers); offset++ {
 			workerIndex := (startIndex + offset) % len(workers)
 			candidate := workers[workerIndex]
-			if !candidate.healthy.Load() {
+			if !candidate.passedHealthCheck.Load() {
 				continue
 			}
 			hasHealthyWorker = true
@@ -616,7 +616,7 @@ func (p *Pool) acquireWorker(ctx context.Context) (*poolWorker, int, error) {
 		select {
 		case <-ctx.Done():
 			return nil, -1, ctx.Err()
-		case <-p.shutdownStarted:
+		case <-p.shutdownCh:
 			return nil, -1, errors.New("pool is shut down")
 		case <-p.workerSlotFreed:
 		}
@@ -667,8 +667,8 @@ func (p *Pool) connectWorker(worker workerHandle) (net.Conn, error) {
 	return conn, nil
 }
 
-// healthMonitor periodically checks worker health
-func (p *Pool) healthMonitor(ctx context.Context) {
+// monitorWorkerHealth periodically refreshes the cached health of each worker.
+func (p *Pool) monitorWorkerHealth(ctx context.Context) {
 	defer p.healthMonitorWG.Done()
 
 	healthTicker := time.NewTicker(p.opts.Config.HealthInterval)
@@ -679,37 +679,37 @@ func (p *Pool) healthMonitor(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-healthTicker.C:
-			p.updateHealthStatus()
+			p.refreshWorkerHealth()
 		}
 	}
 }
 
-// updateHealthStatus updates the health status of all workers
-func (p *Pool) updateHealthStatus() {
-	healthyCount := 0
+// refreshWorkerHealth checks each worker and updates the pool health snapshot.
+func (p *Pool) refreshWorkerHealth() {
+	healthyWorkerCount := 0
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	for _, worker := range p.workers {
 		if worker.handle.IsHealthy(ctx) {
-			worker.healthy.Store(true)
-			healthyCount++
+			worker.passedHealthCheck.Store(true)
+			healthyWorkerCount++
 		} else {
-			worker.healthy.Store(false)
+			worker.passedHealthCheck.Store(false)
 		}
 	}
 
 	p.healthMu.Lock()
 	p.healthStatus = HealthStatus{
 		TotalWorkers:   len(p.workers),
-		HealthyWorkers: healthyCount,
+		HealthyWorkers: healthyWorkerCount,
 		LastCheck:      time.Now(),
 	}
 	p.healthMu.Unlock()
 
-	if healthyCount < len(p.workers) {
+	if healthyWorkerCount < len(p.workers) {
 		p.logger.Warn("some workers are unhealthy",
-			"healthy", healthyCount, "total", len(p.workers))
+			"healthy", healthyWorkerCount, "total", len(p.workers))
 	}
 }
 

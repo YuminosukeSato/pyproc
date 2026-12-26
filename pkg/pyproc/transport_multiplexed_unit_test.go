@@ -26,12 +26,12 @@ func newMultiplexedPipe(t *testing.T, options map[string]interface{}) (*Multiple
 		_ = serverConn.Close()
 	})
 	transport := &MultiplexedTransport{
-		config:      TransportConfig{Options: options},
-		logger:      NewLogger(LoggingConfig{Level: "error"}),
-		conn:        clientConn,
-		framer:      framing.NewFramer(clientConn),
-		pendingByID: make(map[uint64]*pendingCall),
-		stopReader:  make(chan struct{}),
+		config:       TransportConfig{Options: options},
+		logger:       NewLogger(LoggingConfig{Level: "error"}),
+		conn:         clientConn,
+		framer:       framing.NewFramer(clientConn),
+		pendingByID:  make(map[uint64]*pendingCall),
+		stopReaderCh: make(chan struct{}),
 	}
 	return transport, serverConn
 }
@@ -322,9 +322,9 @@ func TestMultiplexedTransportDispatchResponsesClosedSkipsHandle(t *testing.T) {
 
 func TestMultiplexedTransportShutdownOnReadErrorClosedChannel(t *testing.T) {
 	transport := &MultiplexedTransport{
-		logger:      NewLogger(LoggingConfig{Level: "error"}),
-		pendingByID: make(map[uint64]*pendingCall),
-		stopReader:  make(chan struct{}),
+		logger:       NewLogger(LoggingConfig{Level: "error"}),
+		pendingByID:  make(map[uint64]*pendingCall),
+		stopReaderCh: make(chan struct{}),
 	}
 	call := &pendingCall{
 		requestID:      1,
@@ -332,7 +332,7 @@ func TestMultiplexedTransportShutdownOnReadErrorClosedChannel(t *testing.T) {
 		transportErrCh: make(chan error, 1),
 	}
 	transport.pendingByID[1] = call
-	close(transport.stopReader)
+	close(transport.stopReaderCh)
 
 	transport.shutdownOnReadError(errors.New("boom"))
 	if !transport.closed.Load() {
@@ -345,9 +345,9 @@ func TestMultiplexedTransportShutdownOnReadErrorClosedChannel(t *testing.T) {
 
 func TestMultiplexedTransportShutdownOnReadErrorErrChannelFull(t *testing.T) {
 	transport := &MultiplexedTransport{
-		logger:      NewLogger(LoggingConfig{Level: "error"}),
-		pendingByID: make(map[uint64]*pendingCall),
-		stopReader:  make(chan struct{}),
+		logger:       NewLogger(LoggingConfig{Level: "error"}),
+		pendingByID:  make(map[uint64]*pendingCall),
+		stopReaderCh: make(chan struct{}),
 	}
 	call := &pendingCall{
 		requestID:      1,
@@ -401,7 +401,7 @@ func TestMultiplexedTransportCloseErrChannelFull(t *testing.T) {
 
 func TestMultiplexedTransportCloseWithClosedChannel(t *testing.T) {
 	transport, _ := newMultiplexedPipe(t, nil)
-	close(transport.stopReader)
+	close(transport.stopReaderCh)
 	if err := transport.Close(); err != nil {
 		t.Fatalf("close failed: %v", err)
 	}

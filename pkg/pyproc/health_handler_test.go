@@ -44,7 +44,7 @@ func TestLivenessHandler_ContentType(t *testing.T) {
 
 func TestLivenessHandler_ShutdownPool(t *testing.T) {
 	pool := &Pool{workers: make([]*poolWorker, 0)}
-	pool.shutdown.Store(true)
+	pool.hasShutdownStarted.Store(true)
 
 	handler := LivenessHandler(pool)
 	request := httptest.NewRequest(http.MethodGet, "/healthz", nil)
@@ -125,7 +125,7 @@ func TestReadinessHandler_ShutdownPool(t *testing.T) {
 		HealthyWorkers: 2,
 	}
 	pool.healthMu.Unlock()
-	pool.shutdown.Store(true)
+	pool.hasShutdownStarted.Store(true)
 
 	handler := ReadinessHandler(pool)
 	request := httptest.NewRequest(http.MethodGet, "/readyz", nil)
@@ -160,7 +160,7 @@ func TestStartupHandler_NotStarted(t *testing.T) {
 
 func TestStartupHandler_Started(t *testing.T) {
 	pool := &Pool{workers: make([]*poolWorker, 0)}
-	pool.started.Store(true)
+	pool.hasStarted.Store(true)
 
 	handler := StartupHandler(pool)
 	request := httptest.NewRequest(http.MethodGet, "/startupz", nil)

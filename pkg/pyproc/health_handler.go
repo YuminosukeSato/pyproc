@@ -24,7 +24,7 @@ func ReadinessHandler(pool *Pool) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 
 		poolHealth := pool.Health()
-		if poolHealth.HealthyWorkers > 0 && !pool.shutdown.Load() {
+		if poolHealth.HealthyWorkers > 0 && !pool.hasShutdownStarted.Load() {
 			w.WriteHeader(http.StatusOK)
 			readinessResponse, _ := json.Marshal(map[string]interface{}{
 				"status":          "ready",
@@ -52,7 +52,7 @@ func StartupHandler(pool *Pool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
-		if pool.started.Load() {
+		if pool.hasStarted.Load() {
 			w.WriteHeader(http.StatusOK)
 			fmt.Fprintf(w, `{"status":"started"}`) //nolint:errcheck
 			return

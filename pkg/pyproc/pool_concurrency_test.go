@@ -43,7 +43,7 @@ func TestPoolCall_SerializesPerWorker(t *testing.T) {
 		HealthInterval:       10 * time.Millisecond,
 	}, workers)
 	for _, pooledWorker := range pool.workers {
-		pooledWorker.healthy.Store(true)
+		pooledWorker.passedHealthCheck.Store(true)
 	}
 
 	var callsWG sync.WaitGroup
@@ -85,7 +85,7 @@ func TestPoolCall_OversubscribeBlocksWithContext(t *testing.T) {
 		MaxInFlight:          2,
 		MaxInFlightPerWorker: 1,
 	}, workers)
-	pool.workers[0].healthy.Store(true)
+	pool.workers[0].passedHealthCheck.Store(true)
 
 	firstCallErrCh := make(chan error, 1)
 	go func() {
@@ -128,7 +128,7 @@ func TestPoolCall_ShutdownConcurrent(t *testing.T) {
 		MaxInFlight:          1,
 		MaxInFlightPerWorker: 1,
 	}, workers)
-	pool.workers[0].healthy.Store(true)
+	pool.workers[0].passedHealthCheck.Store(true)
 
 	callErrCh := make(chan error, 1)
 	go func() {
