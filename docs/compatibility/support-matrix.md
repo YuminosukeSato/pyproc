@@ -19,17 +19,15 @@ Go 1.26 is the current minimum version specified in go.mod. The security fixes i
 
 ## Python
 
-| Version | Status | Notes |
-|---------|--------|-------|
-| 3.12 | Supported | |
-| 3.11 | Supported | |
-| 3.10 | Supported | |
-| 3.9 | Supported | Minimum supported version |
-| 3.8 and earlier | Unsupported | EOL |
-| 3.13–3.15 | Experimental source probes | Outside the installable range for 0.2.0 |
+| CPython | Worker 0.2.0 at v0.8.0 | Worker 1.0.0 candidate |
+| --- | --- | --- |
+| 3.9–3.12 | Installable | Installed worker and Go contract tests |
+| 3.13–3.15 | Outside package range | Installed worker and Go contract tests |
+| Earlier than 3.9 or later than 3.15 | Outside package range | Outside package range |
 
-The `requires-python` field in pyproc-worker is defined as `>=3.9,<3.13`.
-The source probes bypass package installation. Support requires installation and dependency checks as well.
+The 1.0.0 candidate declares `>=3.9,<3.16`. Local package and integration checks used Linux amd64. Test each later interpreter before extending the range. Use Python versions that receive security updates in production. Worker compatibility does not guarantee that every third-party model or native extension has a compatible wheel.
+
+See [upgrade and rollback](upgrade.md) for tested pairs and outstanding checks. The platform table below describes project targets. Linux amd64 is the platform exercised by the candidate's seven-version CI matrix.
 
 ## OS / Architecture
 
@@ -81,7 +79,7 @@ The following combinations are validated in CI.
 
 ### Go and Python contracts
 
-The compatibility workflow installs the locked worker on CPython 3.9 through 3.12 and exercises Python tests and the Go integration suite with the race detector. It also probes newer interpreters from source. Probe results are informational.
+The compatibility workflow builds the source distribution and wheel, installs the wheel with locked dependencies on CPython 3.9 through 3.15, and runs isolated Python tests and the Go integration suite with the race detector.
 
 From a checkout with Python 3.12 available, run the public contract tests locally.
 

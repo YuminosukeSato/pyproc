@@ -10,7 +10,7 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![CI](https://github.com/YuminosukeSato/pyproc/actions/workflows/ci.yml/badge.svg)](https://github.com/YuminosukeSato/pyproc/actions/workflows/ci.yml)
 
-[Vision and roadmap](docs/roadmap.md) · [Compatibility](docs/compatibility/support-matrix.md)
+[Vision and roadmap](docs/roadmap.md) · [Compatibility](docs/compatibility/support-matrix.md) · [Evaluate 1.0.0 and rehearse rollback](docs/compatibility/upgrade.md)
 
 ## 🎯 Purpose & Problem Solved
 
@@ -146,7 +146,7 @@ For detailed threat model, security architecture, and best practices, see [SECUR
 |-----------|-------------|
 | **Operating System** | Linux, macOS (Unix Domain Sockets required) |
 | **Go Version** | 1.26+ |
-| **Python Version** | 3.9–3.12 for pyproc-worker 0.2.0 |
+| **Python Version** | 3.9–3.12 for worker 0.2.0, 3.9–3.15 for the 1.0.0 candidate |
 | **Deployment** | Same host/pod only |
 | **Container Runtime** | Docker, containerd, any OCI-compatible |
 | **Orchestration** | Kubernetes (same-pod), Docker Compose, systemd |
@@ -165,9 +165,11 @@ For detailed threat model, security architecture, and best practices, see [SECUR
 
 ### 1. Install
 
+The commands below use the v0.8.0 baseline. To test the matched 1.0.0 candidates from a checkout, follow the [upgrade guide](docs/compatibility/upgrade.md).
+
 **Go side:**
 ```bash
-go get github.com/YuminosukeSato/pyproc@latest
+go get github.com/YuminosukeSato/pyproc@v0.8.0
 ```
 
 **Python side:**
@@ -343,7 +345,7 @@ For comprehensive observability documentation, see [docs/observability.md](docs/
 
 #### Go Application
 ```bash
-go get github.com/YuminosukeSato/pyproc@latest
+go get github.com/YuminosukeSato/pyproc@v0.8.0
 ```
 
 #### Python Worker

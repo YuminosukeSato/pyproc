@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - Release candidate
+
+### Candidate scope
+
+- Align the Go CLI and Python distribution at 1.0.0, document the public surface and add [upgrade and rollback checks](docs/compatibility/upgrade.md).
+- Build and test installed workers with Go on CPython 3.9 through 3.15. Require the compatibility workflow before publishing the tested package.
+- Honor worker CLI socket and logging options and run guarded scripts with sibling imports.
+
+Publication requires a reviewed main-branch commit, deployment evidence, security audit and a verified PyPI trusted publisher.
+
 ## [0.11.0] - Release candidate
 
 ### Added

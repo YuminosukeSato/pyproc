@@ -32,13 +32,13 @@ Changes to the Public API are managed according to SemVer.
 
 ### Config Schema
 
-- YAML configuration file schema
+- YAML configuration file schema, public configuration tags and documented `PYPROC_*` overrides
 
 ## SemVer Rules
 
 pyproc follows [Semantic Versioning 2.0.0](https://semver.org/).
 
-### 0.y.z Period (Current)
+### 0.y.z Period
 
 | Change Type | Version Bump |
 |-------------|-------------|
@@ -59,19 +59,15 @@ Breaking changes are made by bumping the MINOR version and documented in the CHA
 
 Release criteria for v1.0.0: Public API finalized, compatibility tests complete, security audit passed.
 
-## Go / Python Version Gap
+## Go and Python release pairs
 
-Current versions:
+| Go module | Python worker | Purpose |
+| --- | --- | --- |
+| v0.8.0 | 0.2.0 | Pinned source baseline |
+| v0.9.0, v0.10.0, v0.11.0 | 0.2.0 | Pre-1.0 milestones |
+| v1.0.0 | 1.0.0 | Matched candidate pair |
 
-| Component | Version | Notes |
-|-----------|---------|-------|
-| Go (pyproc) | v0.8.0 | Development is ahead |
-| Python (pyproc-worker) | v0.2.0 | Will align with Go once stable |
-
-The v0.9.0 milestone snapshots the default Go declarations and configuration tags. Contributors should review changes to `pkg/pyproc/testdata/public-api.txt` alongside the [contract tests](https://github.com/YuminosukeSato/pyproc). A matching snapshot alone cannot prove behavioral compatibility.
-
-Go development proceeds ahead of the Python worker. The Python worker version will be aligned once the API stabilizes.
-At v1.0.0, the major versions of Go and Python will be synchronized.
+From v1.0.0 the major versions move together. Review changes to `pkg/pyproc/testdata/public-api.txt` alongside the [behavioral and migration tests](upgrade.md). A matching declaration snapshot alone cannot prove behavioral compatibility.
 
 ## Wire Protocol Compatibility Rules
 

@@ -86,6 +86,8 @@ Run the [worker recovery drill](guides/recovery.md) to see how partial and total
 
 **Goal.** Teams can adopt a documented compatibility policy and independently verify a release.
 
+Use the [upgrade and rollback guide](compatibility/upgrade.md) to test the candidate pair and see the remaining publication checks.
+
 Finalize the public APIs, align Go and Python major versions, pass the compatibility suite and security audit, and publish the tested matrix, upgrade instructions and rollback procedure. Target verified Python support through 3.15. Evaluate each later Python release as it arrives and list support after its checks pass.
 
 ## When to use a separate service

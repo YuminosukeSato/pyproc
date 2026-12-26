@@ -103,7 +103,7 @@ Before you begin, ensure you have:
 | Requirement | Version | Check Command |
 |-------------|---------|---------------|
 | **Go** | 1.26+ | `go version` |
-| **Python** | 3.9–3.12 (worker 0.2.0) | `python3 --version` |
+| **Python** | 3.9–3.12 for 0.2.0, 3.9–3.15 for the [1.0.0 candidate](../compatibility/upgrade.md) | `python3 --version` |
 | **Operating System** | Linux or macOS | Unix Domain Sockets required |
 
 ---

@@ -119,6 +119,7 @@ nav:
   - Reference:
     - Architecture: reference/architecture.md
     - Support Matrix: compatibility/support-matrix.md
+    - Upgrade and Rollback: compatibility/upgrade.md
     - Versioning Policy: compatibility/versioning-policy.md
     - Failure Behavior: reference/failure-behavior.md
     - Security: reference/security.md
