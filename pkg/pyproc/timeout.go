@@ -51,15 +51,16 @@ func newTimeoutError(kind TimeoutKind, timeout time.Duration, cause error) *Time
 	}
 }
 
-func timeoutDuration(callStartedAt, deadline time.Time) time.Duration {
+// callTimeoutBudget measures the full interval from call start, even after the deadline passes.
+func callTimeoutBudget(callStartedAt, deadline time.Time) time.Duration {
 	if deadline.IsZero() {
 		return 0
 	}
-	timeUntilDeadline := deadline.Sub(callStartedAt)
-	if timeUntilDeadline < 0 {
+	budget := deadline.Sub(callStartedAt)
+	if budget < 0 {
 		return 0
 	}
-	return timeUntilDeadline
+	return budget
 }
 
 // effectiveDeadline returns the earliest deadline based on context, per-call, and transport defaults.
@@ -67,13 +68,13 @@ func timeoutDuration(callStartedAt, deadline time.Time) time.Duration {
 func effectiveDeadline(ctx context.Context, callStartedAt time.Time, perCallTimeout *time.Duration, transportTimeout time.Duration) (time.Time, TimeoutKind, bool) {
 	var (
 		earliestDeadline time.Time
-		source           TimeoutKind
+		timeoutKind      TimeoutKind
 		hasDeadline      bool
 	)
 
 	if ctxDeadline, hasCtxDeadline := ctx.Deadline(); hasCtxDeadline {
 		earliestDeadline = ctxDeadline
-		source = TimeoutKindContext
+		timeoutKind = TimeoutKindContext
 		hasDeadline = true
 	}
 
@@ -81,7 +82,7 @@ func effectiveDeadline(ctx context.Context, callStartedAt time.Time, perCallTime
 		perCallDeadline := callStartedAt.Add(*perCallTimeout)
 		if !hasDeadline || perCallDeadline.Before(earliestDeadline) {
 			earliestDeadline = perCallDeadline
-			source = TimeoutKindPerCall
+			timeoutKind = TimeoutKindPerCall
 			hasDeadline = true
 		}
 	}
@@ -90,12 +91,12 @@ func effectiveDeadline(ctx context.Context, callStartedAt time.Time, perCallTime
 		transportDeadline := callStartedAt.Add(transportTimeout)
 		if !hasDeadline || transportDeadline.Before(earliestDeadline) {
 			earliestDeadline = transportDeadline
-			source = TimeoutKindTransport
+			timeoutKind = TimeoutKindTransport
 			hasDeadline = true
 		}
 	}
 
-	return earliestDeadline, source, hasDeadline
+	return earliestDeadline, timeoutKind, hasDeadline
 }
 
 func timeoutErrorForContext(ctx context.Context, callStartedAt time.Time) error {
@@ -106,5 +107,5 @@ func timeoutErrorForContext(ctx context.Context, callStartedAt time.Time) error 
 	if !hasDeadline {
 		return newTimeoutError(TimeoutKindContext, 0, context.DeadlineExceeded)
 	}
-	return newTimeoutError(TimeoutKindContext, timeoutDuration(callStartedAt, deadline), context.DeadlineExceeded)
+	return newTimeoutError(TimeoutKindContext, callTimeoutBudget(callStartedAt, deadline), context.DeadlineExceeded)
 }

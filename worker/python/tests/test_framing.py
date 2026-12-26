@@ -28,8 +28,11 @@ def socket_pair() -> Iterator[tuple[socket.socket, socket.socket]]:
     receiver_socket.close()
 
 
-def _json_connection(stream_socket: socket.socket, max_frame_size: int = 1024) -> FramedConnection:
-    return FramedConnection(stream_socket, JSONCodec(), max_frame_size=max_frame_size)
+def _make_json_connection(
+    stream_socket: socket.socket,
+    max_payload_bytes: int = 1024,
+) -> FramedConnection:
+    return FramedConnection(stream_socket, JSONCodec(), max_frame_size=max_payload_bytes)
 
 
 def test_limit_matches_go_default() -> None:
@@ -38,13 +41,13 @@ def test_limit_matches_go_default() -> None:
 
 def test_round_trip_larger_than_one_chunk(socket_pair: tuple[socket.socket, socket.socket]) -> None:
     sender_socket, receiver_socket = socket_pair
-    message_body = os.urandom(600 * 1024)
+    payload = os.urandom(600 * 1024)
     sender_thread = threading.Thread(
-        target=_json_connection(sender_socket, len(message_body)).write_message,
-        args=(message_body,),
+        target=_make_json_connection(sender_socket, len(payload)).write_message,
+        args=(payload,),
     )
     sender_thread.start()
-    assert _json_connection(receiver_socket, len(message_body)).read_message() == message_body
+    assert _make_json_connection(receiver_socket, len(payload)).read_message() == payload
     sender_thread.join()
 
 
@@ -54,7 +57,7 @@ def test_oversized_length_is_rejected_before_reading(
     sender_socket, receiver_socket = socket_pair
     sender_socket.sendall(b"\xff\xff\xff\xff")
     with pytest.raises(ValueError, match="exceeds max frame size"):
-        _json_connection(receiver_socket).read_message()
+        _make_json_connection(receiver_socket).read_message()
 
 
 @pytest.mark.parametrize("partial_frame", [b"\x00\x00", struct.pack(">I", 10) + b"abc"])
@@ -66,18 +69,18 @@ def test_truncated_frame_is_an_error(
     sender_socket.sendall(partial_frame)
     sender_socket.shutdown(socket.SHUT_WR)
     with pytest.raises(RuntimeError, match="Connection closed after"):
-        _json_connection(receiver_socket).read_message()
+        _make_json_connection(receiver_socket).read_message()
 
 
 def test_clean_close_returns_none(socket_pair: tuple[socket.socket, socket.socket]) -> None:
     sender_socket, receiver_socket = socket_pair
     sender_socket.close()
-    assert _json_connection(receiver_socket).read_message() is None
+    assert _make_json_connection(receiver_socket).read_message() is None
 
 
 def test_write_rejects_oversized_message(socket_pair: tuple[socket.socket, socket.socket]) -> None:
     with pytest.raises(ValueError, match="exceeds max frame size"):
-        _json_connection(socket_pair[0], max_frame_size=4).write_message(b"12345")
+        _make_json_connection(socket_pair[0], max_payload_bytes=4).write_message(b"12345")
 
 
 def test_oversized_response_becomes_an_error(
@@ -91,8 +94,8 @@ def test_oversized_response_becomes_an_error(
     )
     client_socket, worker_socket = socket_pair
     worker = Worker("unused", "json")
-    worker.framed_conn = _json_connection(worker_socket)
-    client_connection = _json_connection(client_socket)
+    worker.framed_conn = _make_json_connection(worker_socket)
+    client_connection = _make_json_connection(client_socket)
     for _ in range(2):  # the connection stays usable
         client_connection.write_message(b'{"id": 7, "method": "big", "body": {}}')
     client_socket.shutdown(socket.SHUT_WR)

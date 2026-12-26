@@ -26,9 +26,9 @@ type MultiplexedTransport struct {
 	writeMu          sync.Mutex
 
 	// Connection state
-	closed     atomic.Bool
-	closeOnce  sync.Once
-	stopReader chan struct{}
+	closed       atomic.Bool
+	closeOnce    sync.Once
+	stopReaderCh chan struct{}
 
 	// Reader goroutine
 	readerWG sync.WaitGroup
@@ -61,10 +61,10 @@ func NewMultiplexedTransport(config TransportConfig, logger *Logger) (*Multiplex
 	}
 
 	transport := &MultiplexedTransport{
-		config:      config,
-		logger:      logger,
-		pendingByID: make(map[uint64]*pendingCall),
-		stopReader:  make(chan struct{}),
+		config:       config,
+		logger:       logger,
+		pendingByID:  make(map[uint64]*pendingCall),
+		stopReaderCh: make(chan struct{}),
 	}
 
 	// Connect to the socket
@@ -105,7 +105,7 @@ func (t *MultiplexedTransport) dispatchResponses() {
 
 	for {
 		select {
-		case <-t.stopReader:
+		case <-t.stopReaderCh:
 			return
 		default:
 		}
@@ -173,9 +173,9 @@ func (t *MultiplexedTransport) shutdownOnReadError(err error) {
 	// Close the transport
 	t.closed.Store(true)
 	select {
-	case <-t.stopReader:
+	case <-t.stopReaderCh:
 	default:
-		close(t.stopReader)
+		close(t.stopReaderCh)
 	}
 }
 
@@ -184,7 +184,7 @@ func (t *MultiplexedTransport) Call(ctx context.Context, req *protocol.Request) 
 	if t.closed.Load() {
 		return nil, fmt.Errorf("transport is closed")
 	}
-	callStart := time.Now()
+	callStartedAt := time.Now()
 
 	// Generate request ID
 	requestID := t.requestIDCounter.Add(1)
@@ -215,7 +215,7 @@ func (t *MultiplexedTransport) Call(ctx context.Context, req *protocol.Request) 
 	requestFrame := framing.NewFrame(requestID, encodedRequest)
 	select {
 	case <-ctx.Done():
-		return nil, timeoutErrorForContext(ctx, callStart)
+		return nil, timeoutErrorForContext(ctx, callStartedAt)
 	default:
 	}
 
@@ -230,12 +230,12 @@ func (t *MultiplexedTransport) Call(ctx context.Context, req *protocol.Request) 
 	if configuredRequestTimeout, ok := t.config.Options["request_timeout"].(time.Duration); ok {
 		transportTimeout = configuredRequestTimeout
 	}
-	deadline, timeoutKind, hasDeadline := effectiveDeadline(ctx, callStart, nil, transportTimeout)
+	deadline, timeoutKind, hasDeadline := effectiveDeadline(ctx, callStartedAt, nil, transportTimeout)
 	var responseTimeoutCh <-chan time.Time
 	var responseTimer *time.Timer
 	if hasDeadline && timeoutKind != TimeoutKindContext {
-		responseTimeout := timeoutDuration(callStart, deadline)
-		responseTimer = time.NewTimer(responseTimeout)
+		callBudget := callTimeoutBudget(callStartedAt, deadline)
+		responseTimer = time.NewTimer(callBudget)
 		responseTimeoutCh = responseTimer.C
 		defer responseTimer.Stop()
 	}
@@ -248,11 +248,11 @@ func (t *MultiplexedTransport) Call(ctx context.Context, req *protocol.Request) 
 		return nil, err
 	case <-ctx.Done():
 		if ctx.Err() == context.DeadlineExceeded {
-			return nil, newTimeoutError(TimeoutKindContext, timeoutDuration(callStart, deadline), context.DeadlineExceeded)
+			return nil, newTimeoutError(TimeoutKindContext, callTimeoutBudget(callStartedAt, deadline), context.DeadlineExceeded)
 		}
 		return nil, ctx.Err()
 	case <-responseTimeoutCh:
-		return nil, newTimeoutError(timeoutKind, timeoutDuration(callStart, deadline), context.DeadlineExceeded)
+		return nil, newTimeoutError(timeoutKind, callTimeoutBudget(callStartedAt, deadline), context.DeadlineExceeded)
 	}
 }
 
@@ -263,9 +263,9 @@ func (t *MultiplexedTransport) Close() error {
 	t.closeOnce.Do(func() {
 		t.closed.Store(true)
 		select {
-		case <-t.stopReader:
+		case <-t.stopReaderCh:
 		default:
-			close(t.stopReader)
+			close(t.stopReaderCh)
 		}
 
 		// Close connection

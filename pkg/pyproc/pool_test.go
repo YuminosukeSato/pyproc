@@ -15,17 +15,17 @@ import (
 )
 
 type stubWorker struct {
-	socketPath string
-	startErr   error
-	stopErr    error
-	healthy    atomic.Bool
-	startCalls atomic.Int32
-	stopCalls  atomic.Int32
+	socketPath     string
+	startErr       error
+	stopErr        error
+	reportsHealthy atomic.Bool
+	startCalls     atomic.Int32
+	stopCalls      atomic.Int32
 }
 
-func newStubWorker(socketPath string, healthy bool) *stubWorker {
+func newStubWorker(socketPath string, reportsHealthy bool) *stubWorker {
 	worker := &stubWorker{socketPath: socketPath}
-	worker.healthy.Store(healthy)
+	worker.reportsHealthy.Store(reportsHealthy)
 	return worker
 }
 
@@ -40,7 +40,7 @@ func (s *stubWorker) Stop() error {
 }
 
 func (s *stubWorker) IsHealthy(_ context.Context) bool {
-	return s.healthy.Load()
+	return s.reportsHealthy.Load()
 }
 
 func (s *stubWorker) GetSocketPath() string {
@@ -63,7 +63,7 @@ func newPoolWithWorkers(poolConfig PoolConfig, workers []workerHandle) *Pool {
 		workers:         make([]*poolWorker, len(workers)),
 		poolSlots:       make(chan struct{}, poolConfig.MaxInFlight),
 		workerSlotFreed: make(chan struct{}, poolConfig.Workers*poolConfig.MaxInFlightPerWorker),
-		shutdownStarted: make(chan struct{}),
+		shutdownCh:      make(chan struct{}),
 		activeRequests:  make(map[uint64]*activeRequest),
 	}
 	for workerIndex, worker := range workers {
@@ -218,7 +218,7 @@ func TestPoolStartPrepopulateAndHealth(t *testing.T) {
 	})
 	pool.workers[0].idleConns <- existingClient
 	for _, pooledWorker := range pool.workers {
-		pooledWorker.healthy.Store(true)
+		pooledWorker.passedHealthCheck.Store(true)
 	}
 	if err := pool.Start(context.Background()); err != nil {
 		t.Fatalf("start failed: %v", err)
@@ -253,7 +253,7 @@ func TestPoolStartWorkerErrorStopsPrevious(t *testing.T) {
 func TestPoolCallSuccessReturnsConnection(t *testing.T) {
 	worker := newStubWorker("", true)
 	pool := newPoolWithWorkers(PoolConfig{Workers: 1, MaxInFlight: 1}, []workerHandle{worker})
-	pool.workers[0].healthy.Store(true)
+	pool.workers[0].passedHealthCheck.Store(true)
 	conn, cleanup := newPipeConn(t, func(request protocol.Request) *protocol.Response {
 		response, _ := protocol.NewResponse(request.ID, map[string]bool{"ok": true})
 		return response
@@ -279,7 +279,7 @@ func TestPoolCallRoundRobinAndFallback(t *testing.T) {
 	workers := []*stubWorker{newStubWorker("", true), newStubWorker("", true)}
 	pool := newPoolWithWorkers(PoolConfig{Workers: 2, MaxInFlight: 1}, []workerHandle{workers[0], workers[1]})
 	for _, pooledWorker := range pool.workers {
-		pooledWorker.healthy.Store(true)
+		pooledWorker.passedHealthCheck.Store(true)
 	}
 	for workerIndex := range pool.workers {
 		conn, cleanup := newPipeConn(t, func(request protocol.Request) *protocol.Response {
@@ -304,7 +304,7 @@ func TestPoolCallRoundRobinAndFallback(t *testing.T) {
 	if workerIDs[0] != 0 || workerIDs[1] != 1 || workerIDs[2] != 0 {
 		t.Fatalf("unexpected round robin order: %v", workerIDs)
 	}
-	pool.workers[0].healthy.Store(false)
+	pool.workers[0].passedHealthCheck.Store(false)
 	fallbackOutput := make(map[string]any)
 	if err := pool.Call(context.Background(), "echo_worker_id", map[string]string{"msg": "x"}, &fallbackOutput); err != nil {
 		t.Fatalf("fallback call failed: %v", err)
@@ -318,7 +318,7 @@ func TestPoolCallNoHealthyWorkers(t *testing.T) {
 	workers := []*stubWorker{newStubWorker("", false), newStubWorker("", false)}
 	pool := newPoolWithWorkers(PoolConfig{Workers: 2, MaxInFlight: 1}, []workerHandle{workers[0], workers[1]})
 	for _, pooledWorker := range pool.workers {
-		pooledWorker.healthy.Store(false)
+		pooledWorker.passedHealthCheck.Store(false)
 	}
 	echoOutput := make(map[string]any)
 	err := pool.Call(context.Background(), "echo", map[string]string{"msg": "x"}, &echoOutput)
@@ -330,7 +330,7 @@ func TestPoolCallNoHealthyWorkers(t *testing.T) {
 func TestPoolCallConnectError(t *testing.T) {
 	worker := newStubWorker(filepath.Join(t.TempDir(), "missing.sock"), true)
 	pool := newPoolWithWorkers(PoolConfig{Workers: 1, MaxInFlight: 1}, []workerHandle{worker})
-	pool.workers[0].healthy.Store(true)
+	pool.workers[0].passedHealthCheck.Store(true)
 	err := pool.Call(context.Background(), "echo", map[string]string{"msg": "x"}, &map[string]any{})
 	if err == nil {
 		t.Fatal("expected connect error")
@@ -346,7 +346,7 @@ func TestPoolCallCreatesConnectionAndReturns(t *testing.T) {
 	t.Cleanup(stopServer)
 	worker := newStubWorker(socketPath, true)
 	pool := newPoolWithWorkers(PoolConfig{Workers: 1, MaxInFlight: 1}, []workerHandle{worker})
-	pool.workers[0].healthy.Store(true)
+	pool.workers[0].passedHealthCheck.Store(true)
 	echoOutput := make(map[string]string)
 	if err := pool.Call(context.Background(), "echo", map[string]string{"msg": "x"}, &echoOutput); err != nil {
 		t.Fatalf("call failed: %v", err)
@@ -359,7 +359,7 @@ func TestPoolCallCreatesConnectionAndReturns(t *testing.T) {
 func TestPoolCallWriteMessageError(t *testing.T) {
 	worker := newStubWorker("", true)
 	pool := newPoolWithWorkers(PoolConfig{Workers: 1, MaxInFlight: 1}, []workerHandle{worker})
-	pool.workers[0].healthy.Store(true)
+	pool.workers[0].passedHealthCheck.Store(true)
 	clientConn, serverConn := net.Pipe()
 	_ = serverConn.Close()
 	pool.workers[0].idleConns <- clientConn
@@ -375,7 +375,7 @@ func TestPoolCallWriteMessageError(t *testing.T) {
 func TestPoolCallReadCancelled(t *testing.T) {
 	worker := newStubWorker("", true)
 	pool := newPoolWithWorkers(PoolConfig{Workers: 1, MaxInFlight: 1}, []workerHandle{worker})
-	pool.workers[0].healthy.Store(true)
+	pool.workers[0].passedHealthCheck.Store(true)
 	clientConn, serverConn := net.Pipe()
 	serverDone := make(chan struct{})
 	go func() {
@@ -399,7 +399,7 @@ func TestPoolCallReadCancelled(t *testing.T) {
 func TestPoolCallErrorResponse(t *testing.T) {
 	worker := newStubWorker("", true)
 	pool := newPoolWithWorkers(PoolConfig{Workers: 1, MaxInFlight: 1}, []workerHandle{worker})
-	pool.workers[0].healthy.Store(true)
+	pool.workers[0].passedHealthCheck.Store(true)
 	conn, cleanup := newPipeConn(t, func(request protocol.Request) *protocol.Response {
 		return protocol.NewErrorResponse(request.ID, errors.New("bad"))
 	})
@@ -417,7 +417,7 @@ func TestPoolCallErrorResponse(t *testing.T) {
 func TestPoolCallRequestMarshalError(t *testing.T) {
 	worker := newStubWorker("", true)
 	pool := newPoolWithWorkers(PoolConfig{Workers: 1, MaxInFlight: 1}, []workerHandle{worker})
-	pool.workers[0].healthy.Store(true)
+	pool.workers[0].passedHealthCheck.Store(true)
 	conn, cleanup := newPipeConn(t, func(request protocol.Request) *protocol.Response {
 		response, _ := protocol.NewResponse(request.ID, map[string]string{"ok": "yes"})
 		return response
@@ -436,7 +436,7 @@ func TestPoolCallRequestMarshalError(t *testing.T) {
 func TestPoolCallResponseUnmarshalError(t *testing.T) {
 	worker := newStubWorker("", true)
 	pool := newPoolWithWorkers(PoolConfig{Workers: 1, MaxInFlight: 1}, []workerHandle{worker})
-	pool.workers[0].healthy.Store(true)
+	pool.workers[0].passedHealthCheck.Store(true)
 	clientConn, serverConn := net.Pipe()
 	serverDone := make(chan struct{})
 	go func() {
@@ -485,26 +485,26 @@ func TestPoolShutdownHandlesErrorsAndIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestUpdateHealthStatusAndHealthAccessor(t *testing.T) {
+func TestPool_RefreshWorkerHealth(t *testing.T) {
 	workers := []*stubWorker{newStubWorker("", true), newStubWorker("", false)}
 	pool := newPoolWithWorkers(PoolConfig{Workers: 2, MaxInFlight: 1}, []workerHandle{workers[0], workers[1]})
-	pool.updateHealthStatus()
+	pool.refreshWorkerHealth()
 	if pool.Health().HealthyWorkers != 1 {
 		t.Fatalf("health count mismatch: %d", pool.Health().HealthyWorkers)
 	}
-	if !pool.workers[0].healthy.Load() || pool.workers[1].healthy.Load() {
+	if !pool.workers[0].passedHealthCheck.Load() || pool.workers[1].passedHealthCheck.Load() {
 		t.Fatalf("worker health flags not updated")
 	}
 }
 
-func TestHealthMonitorTicker(t *testing.T) {
+func TestPool_MonitorWorkerHealth(t *testing.T) {
 	t.Helper()
 	pool := newPoolWithWorkers(PoolConfig{Workers: 1, MaxInFlight: 1, HealthInterval: 5 * time.Millisecond}, []workerHandle{newStubWorker("", true)})
 	pool.healthMonitorWG.Add(1)
 	ctx, cancel := context.WithCancel(context.Background())
 	monitorDone := make(chan struct{})
 	go func() {
-		pool.healthMonitor(ctx)
+		pool.monitorWorkerHealth(ctx)
 		close(monitorDone)
 	}()
 	time.Sleep(15 * time.Millisecond)
@@ -576,7 +576,7 @@ func TestPoolConnect(t *testing.T) {
 func TestPoolCallAfterShutdown(t *testing.T) {
 	worker := newStubWorker("", true)
 	pool := newPoolWithWorkers(PoolConfig{Workers: 1, MaxInFlight: 1}, []workerHandle{worker})
-	pool.shutdown.Store(true)
+	pool.hasShutdownStarted.Store(true)
 	err := pool.Call(context.Background(), "echo", map[string]string{"msg": "x"}, &map[string]any{})
 	if err == nil {
 		t.Fatal("expected shutdown error")

@@ -47,7 +47,7 @@ def expose(func: _ExposedFunc) -> _ExposedFunc:
     return func
 
 
-# Must match framing.DefaultMaxFrameSize on the Go side.
+# Payload limit in bytes, excluding the prefix. Matches Go's framing.DefaultMaxFrameSize.
 MAX_FRAME_SIZE = 10 * 1024 * 1024
 
 # Upper bound for a single recv(), which allocates its buffer up front.
@@ -71,7 +71,7 @@ class FramedConnection:
         """Read a framed message from the socket.
 
         Returns:
-            The message body, or None if the peer closed the connection
+            The encoded message, or None if the peer closed the connection
             between messages.
 
         Raises:
@@ -84,40 +84,40 @@ class FramedConnection:
         if length_prefix is None:
             return None
 
-        # Parse length (big-endian)
-        frame_size = struct.unpack(">I", length_prefix)[0]
-        if frame_size > self.max_frame_size:
-            error_message = f"Frame size {frame_size} exceeds max frame size {self.max_frame_size}"
+        # The length prefix counts payload bytes only.
+        payload_size_bytes = struct.unpack(">I", length_prefix)[0]
+        if payload_size_bytes > self.max_frame_size:
+            error_message = (
+                f"Frame size {payload_size_bytes} exceeds max frame size {self.max_frame_size}"
+            )
             raise ValueError(error_message)
 
-        # Read message body
-        message_body = self._read_exact_bytes(frame_size)
-        if not message_body:
+        encoded_message = self._read_exact_bytes(payload_size_bytes)
+        if not encoded_message:
             error_message = "Failed to read complete message"
             raise RuntimeError(error_message)
 
-        return message_body
+        return encoded_message
 
     def write_message(self, data: bytes) -> None:
         """Write a framed message to the socket.
 
         Args:
-            data: Message body.
+            data: Encoded message without the length prefix.
 
         Raises:
             ValueError: If the message exceeds the frame size limit.
 
         """
         # Write 4-byte length header (big-endian)
-        frame_size = len(data)
-        if frame_size > self.max_frame_size:
+        payload_size_bytes = len(data)
+        if payload_size_bytes > self.max_frame_size:
             error_message = (
-                f"Message size {frame_size} exceeds max frame size {self.max_frame_size}"
+                f"Message size {payload_size_bytes} exceeds max frame size {self.max_frame_size}"
             )
             raise ValueError(error_message)
-        self.conn.sendall(struct.pack(">I", frame_size))
+        self.conn.sendall(struct.pack(">I", payload_size_bytes))
 
-        # Write message body
         self.conn.sendall(data)
 
     def _read_exact_bytes(self, byte_count: int) -> bytes | None:
@@ -133,18 +133,18 @@ class FramedConnection:
             RuntimeError: If the peer closed after sending only part of them.
 
         """
-        received_bytes = bytearray()
-        while len(received_bytes) < byte_count:
-            chunk = self.conn.recv(min(byte_count - len(received_bytes), _MAX_RECV_BYTES))
+        receive_buffer = bytearray()
+        while len(receive_buffer) < byte_count:
+            chunk = self.conn.recv(min(byte_count - len(receive_buffer), _MAX_RECV_BYTES))
             if not chunk:
-                if not received_bytes:
+                if not receive_buffer:
                     return None
                 error_message = (
-                    f"Connection closed after {len(received_bytes)} of {byte_count} bytes"
+                    f"Connection closed after {len(receive_buffer)} of {byte_count} bytes"
                 )
                 raise RuntimeError(error_message)
-            received_bytes += chunk
-        return bytes(received_bytes)
+            receive_buffer += chunk
+        return bytes(receive_buffer)
 
 
 def _bind_worker_socket(socket_path: str) -> socket.socket:
@@ -230,8 +230,8 @@ class Worker:
         while True:
             try:
                 # Read message
-                frame_body = self.framed_conn.read_message()
-                if not frame_body:
+                encoded_message = self.framed_conn.read_message()
+                if not encoded_message:
                     logger.info("Connection closed by client")
                     # If we have an active request, mark it as cancelled
                     if active_request_id is not None:
@@ -243,19 +243,19 @@ class Worker:
                     break
 
                 # Parse message
-                decoded_message = self.framed_conn.codec.decode(frame_body)
+                decoded_message = self.framed_conn.codec.decode(encoded_message)
 
                 # Check if it's a wrapped message with type
                 if isinstance(decoded_message, dict) and "type" in decoded_message:
                     message_type = decoded_message.get("type")
-                    payload = decoded_message.get("payload", {})
+                    envelope_payload = decoded_message.get("payload", {})
 
                     if message_type == "cancellation":
                         # Handle cancellation message
-                        self._cancel_request(payload)
+                        self._cancel_request(envelope_payload)
                         continue  # No response needed for cancellation
                     if message_type == "request":
-                        request = payload
+                        request = envelope_payload
                     else:
                         logger.warning(f"Unknown message type: {message_type}")
                         continue
@@ -290,8 +290,8 @@ class Worker:
                 # Try to send error response
                 try:
                     error_response = {"id": 0, "ok": False, "error": str(request_error)}
-                    encoded_error = self.framed_conn.codec.encode(error_response)
-                    self.framed_conn.write_message(encoded_error)
+                    encoded_error_response = self.framed_conn.codec.encode(error_response)
+                    self.framed_conn.write_message(encoded_error_response)
                 except Exception:  # noqa: S110
                     pass
                 break
@@ -310,12 +310,12 @@ class Worker:
 
         """
         codec = self.framed_conn.codec
-        max_frame_size = self.framed_conn.max_frame_size
+        max_payload_bytes = self.framed_conn.max_frame_size
         encoded_response = codec.encode(response)
-        if len(encoded_response) <= max_frame_size:
+        if len(encoded_response) <= max_payload_bytes:
             return encoded_response
         error_message = (
-            f"Response size {len(encoded_response)} exceeds max frame size {max_frame_size}"
+            f"Response size {len(encoded_response)} exceeds max frame size {max_payload_bytes}"
         )
         return codec.encode({"id": response.get("id", 0), "ok": False, "error": error_message})
 

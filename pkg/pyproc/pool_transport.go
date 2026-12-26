@@ -110,12 +110,12 @@ func (p *TransportPool) Health() (healthy, total int) {
 
 // PoolWithTransport updates the Pool to use Transport interface
 type PoolWithTransport struct {
-	opts            PoolOptions
-	logger          *Logger
-	transportPool   *TransportPool
-	workers         []*Worker // Still manage worker processes
-	shutdown        atomic.Bool
-	healthMonitorWG sync.WaitGroup
+	opts               PoolOptions
+	logger             *Logger
+	transportPool      *TransportPool
+	workers            []*Worker // Still manage worker processes
+	hasShutdownStarted atomic.Bool
+	healthMonitorWG    sync.WaitGroup
 
 	// Backpressure control
 	poolSlots chan struct{}
@@ -216,17 +216,17 @@ func (p *PoolWithTransport) Start(ctx context.Context) error {
 	healthCtx, stopMonitor := context.WithCancel(context.Background())
 	p.stopHealthMonitor = stopMonitor
 	p.healthMonitorWG.Add(1)
-	go p.healthMonitor(healthCtx)
+	go p.monitorTransportHealth(healthCtx)
 
 	// Initial health check
-	p.updateHealthStatus()
+	p.refreshTransportHealth()
 	p.logger.Info("worker pool with transports started successfully")
 	return nil
 }
 
 // Call invokes a method using the transport pool
 func (p *PoolWithTransport) Call(ctx context.Context, method string, input interface{}, output interface{}) error {
-	if p.shutdown.Load() {
+	if p.hasShutdownStarted.Load() {
 		return errors.New("pool is shut down")
 	}
 
@@ -259,7 +259,7 @@ func (p *PoolWithTransport) Call(ctx context.Context, method string, input inter
 
 // Shutdown gracefully shuts down the pool
 func (p *PoolWithTransport) Shutdown(_ context.Context) error {
-	if !p.shutdown.CompareAndSwap(false, true) {
+	if !p.hasShutdownStarted.CompareAndSwap(false, true) {
 		return nil // Already shutting down
 	}
 
@@ -296,8 +296,8 @@ func (p *PoolWithTransport) Shutdown(_ context.Context) error {
 	return nil
 }
 
-// healthMonitor periodically checks worker health
-func (p *PoolWithTransport) healthMonitor(ctx context.Context) {
+// monitorTransportHealth periodically refreshes the pool's transport health snapshot.
+func (p *PoolWithTransport) monitorTransportHealth(ctx context.Context) {
 	defer p.healthMonitorWG.Done()
 
 	healthTicker := time.NewTicker(p.opts.Config.HealthInterval)
@@ -308,13 +308,13 @@ func (p *PoolWithTransport) healthMonitor(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-healthTicker.C:
-			p.updateHealthStatus()
+			p.refreshTransportHealth()
 		}
 	}
 }
 
-// updateHealthStatus updates the health status
-func (p *PoolWithTransport) updateHealthStatus() {
+// refreshTransportHealth derives pool health from the transports.
+func (p *PoolWithTransport) refreshTransportHealth() {
 	healthyTransports, totalTransports := p.transportPool.Health()
 
 	p.healthMu.Lock()

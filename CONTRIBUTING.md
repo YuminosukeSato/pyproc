@@ -16,6 +16,7 @@ pyproc is a community-driven project, and we welcome contributions of all kinds:
   - [Pull Requests](#pull-requests)
 - [Style Guidelines](#style-guidelines)
   - [Git Commit Messages](#git-commit-messages)
+  - [Naming across Go and Python](#naming-across-go-and-python)
   - [Go Code Style](#go-code-style)
   - [Python Code Style](#python-code-style)
 - [Testing](#testing)
@@ -276,6 +277,27 @@ git commit -m "perf(protocol): reduce JSON serialization overhead by 30%"
 - Use imperative mood ("move cursor to..." not "moves cursor to...")
 - Keep the subject line under 72 characters
 - Reference issues in the footer: `Fixes #123`
+
+### Naming across Go and Python
+
+Follow a call from the Go pool to the Python worker. Use the same term for the
+same value on both sides, with Go's `mixedCaps` and Python's `snake_case`.
+
+| Distinction | Example |
+| --- | --- |
+| Bytes and lengths | `encodedFrame` includes the header. `payloadSizeBytes` and `payload_size_bytes` count only the payload. |
+| Encoded and decoded messages | The worker decodes `encoded_message` into `decoded_message` before dispatch. |
+| Time and duration | `callStartedAt` is an instant. `callTimeoutBudget` measures the interval from that instant to the deadline. |
+| State and notification | `hasShutdownStarted` records a state. Closing `shutdownCh` wakes waiting callers. |
+| Action and resource | `acquireWorkerSlot` reserves one call slot. A worker can serve multiple calls. |
+
+Check the name at its call sites. Keep familiar short names such as `ctx`,
+`err`, and Go method receivers. Prefer a specific noun or verb when a name
+would otherwise hide a unit, ownership, or a change of state.
+
+Keep public declarations, Python keyword arguments, wire keys, CLI flags, and
+metric names stable in a naming refactor. Document any misleading legacy name
+where it is defined. For example, `QueueDepth` counts both waiting and running calls.
 
 ### Go Code Style
 

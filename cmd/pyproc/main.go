@@ -130,22 +130,22 @@ func runInit(cmd *cobra.Command, args []string) error {
 
 func runScaffold(cmd *cobra.Command, args []string) error {
 	scaffoldType := args[0]
-	name, _ := cmd.Flags().GetString("name")
-	output, _ := cmd.Flags().GetString("output")
+	workerName, _ := cmd.Flags().GetString("name")
+	outputDir, _ := cmd.Flags().GetString("output")
 
 	templateData := struct {
 		Name string
 	}{
-		Name: name,
+		Name: workerName,
 	}
 
 	switch scaffoldType {
 	case "go", "golang":
-		outputPath := filepath.Join(output, fmt.Sprintf("%s_client.go", name))
+		outputPath := filepath.Join(outputDir, fmt.Sprintf("%s_client.go", workerName))
 		return renderProjectFile("templates/scaffold_go.tmpl", outputPath, templateData)
 
 	case "python", "py":
-		outputPath := filepath.Join(output, fmt.Sprintf("%s_worker.py", name))
+		outputPath := filepath.Join(outputDir, fmt.Sprintf("%s_worker.py", workerName))
 		return renderProjectFile("templates/scaffold_python.tmpl", outputPath, templateData)
 
 	default:

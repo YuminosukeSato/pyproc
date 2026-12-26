@@ -71,9 +71,9 @@ func TestFramer_WriteMessage(t *testing.T) {
 
 				// Check length header
 				lengthPrefix := encodedFrame[:4]
-				declaredSize := binary.BigEndian.Uint32(lengthPrefix)
-				if int(declaredSize) != len(encodedRequest) {
-					t.Errorf("length mismatch: header=%d, actual=%d", declaredSize, len(encodedRequest))
+				declaredPayloadBytes := binary.BigEndian.Uint32(lengthPrefix)
+				if int(declaredPayloadBytes) != len(encodedRequest) {
+					t.Errorf("length mismatch: header=%d, actual=%d", declaredPayloadBytes, len(encodedRequest))
 				}
 
 				// Check payload
@@ -156,11 +156,11 @@ func TestFramer_ReadMessage(t *testing.T) {
 
 func TestFramer_MaxFrameSize(t *testing.T) {
 	var stream bytes.Buffer
-	maxPayloadSize := 100
-	framer := NewFramerWithMaxSize(&stream, maxPayloadSize)
+	maxPayloadBytes := 100
+	framer := NewFramerWithMaxSize(&stream, maxPayloadBytes)
 
 	// Try to write a message larger than max size
-	oversizedPayload := make([]byte, maxPayloadSize+1)
+	oversizedPayload := make([]byte, maxPayloadBytes+1)
 	err := framer.WriteMessage(oversizedPayload)
 	if err == nil {
 		t.Error("expected error for oversized message")

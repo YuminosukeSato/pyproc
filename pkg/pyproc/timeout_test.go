@@ -35,17 +35,17 @@ func TestTimeoutErrorMessagesAndUnwrap(t *testing.T) {
 	}
 }
 
-func TestTimeoutDuration(t *testing.T) {
+func TestCallTimeoutBudget(t *testing.T) {
 	callStartedAt := time.Unix(0, 0)
-	if got := timeoutDuration(callStartedAt, time.Time{}); got != 0 {
+	if got := callTimeoutBudget(callStartedAt, time.Time{}); got != 0 {
 		t.Fatalf("expected zero duration for zero deadline, got %s", got)
 	}
 
-	if got := timeoutDuration(callStartedAt, callStartedAt.Add(-time.Second)); got != 0 {
+	if got := callTimeoutBudget(callStartedAt, callStartedAt.Add(-time.Second)); got != 0 {
 		t.Fatalf("expected zero duration for negative deadline, got %s", got)
 	}
 
-	if got := timeoutDuration(callStartedAt, callStartedAt.Add(time.Second)); got != time.Second {
+	if got := callTimeoutBudget(callStartedAt, callStartedAt.Add(time.Second)); got != time.Second {
 		t.Fatalf("expected 1s duration, got %s", got)
 	}
 }
@@ -58,28 +58,28 @@ func TestEffectiveDeadline(t *testing.T) {
 	ctx, cancel := context.WithDeadline(context.Background(), ctxDeadline)
 	t.Cleanup(cancel)
 	perCallTimeout := 100 * time.Millisecond
-	deadline, source, hasDeadline := effectiveDeadline(ctx, callStartedAt, &perCallTimeout, 200*time.Millisecond)
-	if !hasDeadline || source != TimeoutKindContext || !deadline.Equal(ctxDeadline) {
-		t.Fatalf("unexpected deadline selection: ok=%v kind=%s deadline=%v", hasDeadline, source, deadline)
+	deadline, timeoutKind, hasDeadline := effectiveDeadline(ctx, callStartedAt, &perCallTimeout, 200*time.Millisecond)
+	if !hasDeadline || timeoutKind != TimeoutKindContext || !deadline.Equal(ctxDeadline) {
+		t.Fatalf("unexpected deadline selection: ok=%v kind=%s deadline=%v", hasDeadline, timeoutKind, deadline)
 	}
 
 	// Per-call wins when shortest.
 	perCallTimeout = 20 * time.Millisecond
-	deadline, source, hasDeadline = effectiveDeadline(ctx, callStartedAt, &perCallTimeout, 200*time.Millisecond)
-	if !hasDeadline || source != TimeoutKindPerCall || !deadline.Equal(callStartedAt.Add(perCallTimeout)) {
-		t.Fatalf("unexpected per-call deadline: ok=%v kind=%s deadline=%v", hasDeadline, source, deadline)
+	deadline, timeoutKind, hasDeadline = effectiveDeadline(ctx, callStartedAt, &perCallTimeout, 200*time.Millisecond)
+	if !hasDeadline || timeoutKind != TimeoutKindPerCall || !deadline.Equal(callStartedAt.Add(perCallTimeout)) {
+		t.Fatalf("unexpected per-call deadline: ok=%v kind=%s deadline=%v", hasDeadline, timeoutKind, deadline)
 	}
 
 	// Transport wins when no context/per-call.
-	deadline, source, hasDeadline = effectiveDeadline(context.Background(), callStartedAt, nil, 30*time.Millisecond)
-	if !hasDeadline || source != TimeoutKindTransport || !deadline.Equal(callStartedAt.Add(30*time.Millisecond)) {
-		t.Fatalf("unexpected transport deadline: ok=%v kind=%s deadline=%v", hasDeadline, source, deadline)
+	deadline, timeoutKind, hasDeadline = effectiveDeadline(context.Background(), callStartedAt, nil, 30*time.Millisecond)
+	if !hasDeadline || timeoutKind != TimeoutKindTransport || !deadline.Equal(callStartedAt.Add(30*time.Millisecond)) {
+		t.Fatalf("unexpected transport deadline: ok=%v kind=%s deadline=%v", hasDeadline, timeoutKind, deadline)
 	}
 
 	// No deadlines at all.
-	deadline, source, hasDeadline = effectiveDeadline(context.Background(), callStartedAt, nil, 0)
-	if hasDeadline || source != "" || !deadline.IsZero() {
-		t.Fatalf("expected no deadline, got ok=%v kind=%s deadline=%v", hasDeadline, source, deadline)
+	deadline, timeoutKind, hasDeadline = effectiveDeadline(context.Background(), callStartedAt, nil, 0)
+	if hasDeadline || timeoutKind != "" || !deadline.IsZero() {
+		t.Fatalf("expected no deadline, got ok=%v kind=%s deadline=%v", hasDeadline, timeoutKind, deadline)
 	}
 }
 

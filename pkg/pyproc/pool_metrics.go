@@ -33,7 +33,7 @@ type PoolMetrics struct {
 
 	// Pool utilization
 	PoolUtilization atomic.Uint64 // percentage * 100
-	QueueDepth      atomic.Int32
+	QueueDepth      atomic.Int32  // All in-flight calls, including those waiting for a slot and those already running.
 }
 
 // NewPoolMetrics creates a new metrics tracker
@@ -149,7 +149,7 @@ type MetricsSnapshot struct {
 
 	// Performance
 	PoolUtilization float64
-	QueueDepth      int32
+	QueueDepth      int32 // In-flight calls at snapshot time, including both waiting and running calls.
 	LatencyP50      time.Duration
 	LatencyP95      time.Duration
 	LatencyP99      time.Duration
