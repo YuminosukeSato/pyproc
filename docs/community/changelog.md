@@ -16,6 +16,10 @@ See [GitHub Releases](https://github.com/YuminosukeSato/pyproc/releases) for the
 
 ## Version History
 
+### v0.11.0 milestone
+
+Follow the [recovery drill](../guides/recovery.md) to observe capacity loss, recreate a managed pool and verify every new worker. The example covers controlled failures on a local host.
+
 ### v0.10.0 milestone
 
 Try the [inference pilot](../guides/inference.md) with synthetic tickets and product recommendations. The pilot measures correctness and latency under load. Dedicated host trials remain open.
@@ -45,7 +49,7 @@ Security release, together with pyproc-worker 0.2.0. Requires Go 1.26. See the
 **Added**:
 - Worker pool implementation
 - Round-robin load balancing
-- Health checks and auto-restart
+- Worker health checks
 
 ### [v0.1.0](https://github.com/YuminosukeSato/pyproc/releases/tag/v0.1.0)
 

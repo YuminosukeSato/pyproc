@@ -77,6 +77,8 @@ Try the [inference pilot](guides/inference.md) for the first two workloads and t
 
 **Goal.** An on-call engineer can detect lost capacity, protect the API and restore service using a tested runbook.
 
+Run the [worker recovery drill](guides/recovery.md) to see how partial and total worker loss affect readiness.
+
 - Saturate the pool, slow down a model and stop a worker during live traffic. Measure time to restore normal throughput and document which component restores capacity.
 - Verify that accepted tickets remain accounted for and missing urgency scores reach review. Measure how often the store serves fallback products. Test graceful shutdown and rollback to a known working version pair.
 
