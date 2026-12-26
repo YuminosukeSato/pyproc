@@ -17,12 +17,12 @@ import (
 func TestGoToPythonCommunication(t *testing.T) {
 	requireUnixSocket(t)
 	// Create a temporary Python worker script
-	tmpDir := t.TempDir()
-	workerScript := filepath.Join(tmpDir, "test_worker.py")
-	socketPath := filepath.Join(tmpDir, "test.sock")
+	workerDir := t.TempDir()
+	workerScriptPath := filepath.Join(workerDir, "test_worker.py")
+	socketPath := filepath.Join(workerDir, "test.sock")
 
 	// Write the test worker script
-	pythonScript := `
+	workerSource := `
 import sys
 import os
 # Get the absolute path to the worker/python directory
@@ -52,7 +52,7 @@ if __name__ == "__main__":
     run_worker("` + socketPath + `")
 `
 
-	if err := os.WriteFile(workerScript, []byte(pythonScript), 0644); err != nil {
+	if err := os.WriteFile(workerScriptPath, []byte(workerSource), 0644); err != nil {
 		t.Fatalf("Failed to write worker script: %v", err)
 	}
 
@@ -66,17 +66,17 @@ if __name__ == "__main__":
 		t.Fatalf("Failed to get project root: %v", err)
 	}
 
-	cmd := exec.CommandContext(ctx, "python3", workerScript)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	cmd.Env = append(os.Environ(), "PYTHONPATH="+filepath.Join(projectRoot, "worker/python"))
+	workerCmd := exec.CommandContext(ctx, "python3", workerScriptPath)
+	workerCmd.Stdout = os.Stdout
+	workerCmd.Stderr = os.Stderr
+	workerCmd.Env = append(os.Environ(), "PYTHONPATH="+filepath.Join(projectRoot, "worker/python"))
 
-	if err := cmd.Start(); err != nil {
+	if err := workerCmd.Start(); err != nil {
 		t.Fatalf("Failed to start Python worker: %v", err)
 	}
 	defer func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		_ = workerCmd.Process.Kill()
+		_ = workerCmd.Wait()
 	}()
 
 	// Wait for the socket to be available
@@ -88,17 +88,17 @@ if __name__ == "__main__":
 	}
 
 	// Connect to the Python worker
-	conn, err := net.Dial("unix", socketPath)
+	workerConn, err := net.Dial("unix", socketPath)
 	if err != nil {
 		t.Fatalf("Failed to connect to worker: %v", err)
 	}
-	defer func() { _ = conn.Close() }()
+	defer func() { _ = workerConn.Close() }()
 
-	framer := framing.NewFramer(conn)
+	framer := framing.NewFramer(workerConn)
 
 	// Test 1: Echo function
 	t.Run("Echo", func(t *testing.T) {
-		req, err := protocol.NewRequest(1, "echo", map[string]interface{}{
+		request, err := protocol.NewRequest(1, "echo", map[string]interface{}{
 			"message": "Hello from Go!",
 		})
 		if err != nil {
@@ -106,46 +106,46 @@ if __name__ == "__main__":
 		}
 
 		// Send request
-		reqData, err := req.Marshal()
+		encodedRequest, err := request.Marshal()
 		if err != nil {
 			t.Fatalf("Failed to marshal request: %v", err)
 		}
 
-		if err := framer.WriteMessage(reqData); err != nil {
+		if err := framer.WriteMessage(encodedRequest); err != nil {
 			t.Fatalf("Failed to write message: %v", err)
 		}
 
 		// Read response
-		respData, err := framer.ReadMessage()
+		encodedResponse, err := framer.ReadMessage()
 		if err != nil {
 			t.Fatalf("Failed to read response: %v", err)
 		}
 
-		var resp protocol.Response
-		if err := resp.Unmarshal(respData); err != nil {
+		var response protocol.Response
+		if err := response.Unmarshal(encodedResponse); err != nil {
 			t.Fatalf("Failed to unmarshal response: %v", err)
 		}
 
-		if !resp.OK {
-			t.Errorf("Response not OK: %s", resp.ErrorMsg)
+		if !response.OK {
+			t.Errorf("Response not OK: %s", response.ErrorMsg)
 		}
 
-		var result map[string]interface{}
-		if err := resp.UnmarshalBody(&result); err != nil {
+		var responseBody map[string]interface{}
+		if err := response.UnmarshalBody(&responseBody); err != nil {
 			t.Fatalf("Failed to unmarshal body: %v", err)
 		}
 
-		if result["message"] != "Hello from Go!" {
-			t.Errorf("Unexpected message: %v", result["message"])
+		if responseBody["message"] != "Hello from Go!" {
+			t.Errorf("Unexpected message: %v", responseBody["message"])
 		}
-		if result["echoed"] != true {
+		if responseBody["echoed"] != true {
 			t.Errorf("Expected echoed=true")
 		}
 	})
 
 	// Test 2: Add function
 	t.Run("Add", func(t *testing.T) {
-		req, err := protocol.NewRequest(2, "add", map[string]interface{}{
+		request, err := protocol.NewRequest(2, "add", map[string]interface{}{
 			"a": 10,
 			"b": 32,
 		})
@@ -154,118 +154,118 @@ if __name__ == "__main__":
 		}
 
 		// Send request
-		reqData, err := req.Marshal()
+		encodedRequest, err := request.Marshal()
 		if err != nil {
 			t.Fatalf("Failed to marshal request: %v", err)
 		}
 
-		if err := framer.WriteMessage(reqData); err != nil {
+		if err := framer.WriteMessage(encodedRequest); err != nil {
 			t.Fatalf("Failed to write message: %v", err)
 		}
 
 		// Read response
-		respData, err := framer.ReadMessage()
+		encodedResponse, err := framer.ReadMessage()
 		if err != nil {
 			t.Fatalf("Failed to read response: %v", err)
 		}
 
-		var resp protocol.Response
-		if err := resp.Unmarshal(respData); err != nil {
+		var response protocol.Response
+		if err := response.Unmarshal(encodedResponse); err != nil {
 			t.Fatalf("Failed to unmarshal response: %v", err)
 		}
 
-		if !resp.OK {
-			t.Errorf("Response not OK: %s", resp.ErrorMsg)
+		if !response.OK {
+			t.Errorf("Response not OK: %s", response.ErrorMsg)
 		}
 
-		var result map[string]interface{}
-		if err := resp.UnmarshalBody(&result); err != nil {
+		var responseBody map[string]interface{}
+		if err := response.UnmarshalBody(&responseBody); err != nil {
 			t.Fatalf("Failed to unmarshal body: %v", err)
 		}
 
 		// JSON unmarshals numbers as float64
-		if result["result"].(float64) != 42 {
-			t.Errorf("Expected 42, got %v", result["result"])
+		if responseBody["result"].(float64) != 42 {
+			t.Errorf("Expected 42, got %v", responseBody["result"])
 		}
 	})
 
 	// Test 3: Non-existent method
 	t.Run("NonExistentMethod", func(t *testing.T) {
-		req, err := protocol.NewRequest(3, "nonexistent", map[string]interface{}{})
+		request, err := protocol.NewRequest(3, "nonexistent", map[string]interface{}{})
 		if err != nil {
 			t.Fatalf("Failed to create request: %v", err)
 		}
 
 		// Send request
-		reqData, err := req.Marshal()
+		encodedRequest, err := request.Marshal()
 		if err != nil {
 			t.Fatalf("Failed to marshal request: %v", err)
 		}
 
-		if err := framer.WriteMessage(reqData); err != nil {
+		if err := framer.WriteMessage(encodedRequest); err != nil {
 			t.Fatalf("Failed to write message: %v", err)
 		}
 
 		// Read response
-		respData, err := framer.ReadMessage()
+		encodedResponse, err := framer.ReadMessage()
 		if err != nil {
 			t.Fatalf("Failed to read response: %v", err)
 		}
 
-		var resp protocol.Response
-		if err := resp.Unmarshal(respData); err != nil {
+		var response protocol.Response
+		if err := response.Unmarshal(encodedResponse); err != nil {
 			t.Fatalf("Failed to unmarshal response: %v", err)
 		}
 
-		if resp.OK {
+		if response.OK {
 			t.Error("Expected error response for non-existent method")
 		}
-		if resp.ErrorMsg == "" {
+		if response.ErrorMsg == "" {
 			t.Error("Expected error message")
 		}
 	})
 
 	// Test 4: Health check (built-in method)
 	t.Run("Health", func(t *testing.T) {
-		req, err := protocol.NewRequest(4, "health", map[string]interface{}{})
+		request, err := protocol.NewRequest(4, "health", map[string]interface{}{})
 		if err != nil {
 			t.Fatalf("Failed to create request: %v", err)
 		}
 
 		// Send request
-		reqData, err := req.Marshal()
+		encodedRequest, err := request.Marshal()
 		if err != nil {
 			t.Fatalf("Failed to marshal request: %v", err)
 		}
 
-		if err := framer.WriteMessage(reqData); err != nil {
+		if err := framer.WriteMessage(encodedRequest); err != nil {
 			t.Fatalf("Failed to write message: %v", err)
 		}
 
 		// Read response
-		respData, err := framer.ReadMessage()
+		encodedResponse, err := framer.ReadMessage()
 		if err != nil {
 			t.Fatalf("Failed to read response: %v", err)
 		}
 
-		var resp protocol.Response
-		if err := resp.Unmarshal(respData); err != nil {
+		var response protocol.Response
+		if err := response.Unmarshal(encodedResponse); err != nil {
 			t.Fatalf("Failed to unmarshal response: %v", err)
 		}
 
-		if !resp.OK {
-			t.Errorf("Health check failed: %s", resp.ErrorMsg)
+		if !response.OK {
+			t.Errorf("Health check failed: %s", response.ErrorMsg)
 		}
 
-		var result map[string]interface{}
-		if err := resp.UnmarshalBody(&result); err != nil {
+		var responseBody map[string]interface{}
+		if err := response.UnmarshalBody(&responseBody); err != nil {
 			t.Fatalf("Failed to unmarshal body: %v", err)
 		}
 
-		if result["status"] != "healthy" {
-			t.Errorf("Expected healthy status, got %v", result["status"])
+		if responseBody["status"] != "healthy" {
+			t.Errorf("Expected healthy status, got %v", responseBody["status"])
 		}
-		if _, ok := result["pid"]; !ok {
+		if _, ok := responseBody["pid"]; !ok {
 			t.Error("Expected pid in health response")
 		}
 	})
@@ -280,11 +280,11 @@ func TestMultipleRequests(t *testing.T) {
 	}
 
 	// Setup similar to TestGoToPythonCommunication
-	tmpDir := t.TempDir()
-	workerScript := filepath.Join(tmpDir, "test_worker.py")
-	socketPath := filepath.Join(tmpDir, "test.sock")
+	workerDir := t.TempDir()
+	workerScriptPath := filepath.Join(workerDir, "test_worker.py")
+	socketPath := filepath.Join(workerDir, "test.sock")
 
-	pythonScript := `
+	workerSource := `
 import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../../worker/python'))
@@ -300,7 +300,7 @@ if __name__ == "__main__":
     run_worker("` + socketPath + `")
 `
 
-	if err := os.WriteFile(workerScript, []byte(pythonScript), 0644); err != nil {
+	if err := os.WriteFile(workerScriptPath, []byte(workerSource), 0644); err != nil {
 		t.Fatalf("Failed to write worker script: %v", err)
 	}
 
@@ -313,17 +313,17 @@ if __name__ == "__main__":
 		t.Fatalf("Failed to get project root: %v", err)
 	}
 
-	cmd := exec.CommandContext(ctx, "python3", workerScript)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	cmd.Env = append(os.Environ(), "PYTHONPATH="+filepath.Join(projectRoot, "worker/python"))
+	workerCmd := exec.CommandContext(ctx, "python3", workerScriptPath)
+	workerCmd.Stdout = os.Stdout
+	workerCmd.Stderr = os.Stderr
+	workerCmd.Env = append(os.Environ(), "PYTHONPATH="+filepath.Join(projectRoot, "worker/python"))
 
-	if err := cmd.Start(); err != nil {
+	if err := workerCmd.Start(); err != nil {
 		t.Fatalf("Failed to start Python worker: %v", err)
 	}
 	defer func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		_ = workerCmd.Process.Kill()
+		_ = workerCmd.Wait()
 	}()
 
 	// Wait for socket with shorter interval and longer timeout
@@ -337,70 +337,70 @@ if __name__ == "__main__":
 	}
 
 	// Retry connection to handle timing issues in CI
-	var conn net.Conn
-	for retry := 0; retry < 10; retry++ {
-		conn, err = net.Dial("unix", socketPath)
+	var workerConn net.Conn
+	for dialAttempt := 0; dialAttempt < 10; dialAttempt++ {
+		workerConn, err = net.Dial("unix", socketPath)
 		if err == nil {
 			break
 		}
-		if retry < 9 {
+		if dialAttempt < 9 {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
 	if err != nil {
 		t.Fatalf("Failed to connect to worker after retries: %v", err)
 	}
-	defer func() { _ = conn.Close() }()
+	defer func() { _ = workerConn.Close() }()
 
-	framer := framing.NewFramer(conn)
+	framer := framing.NewFramer(workerConn)
 
 	// Send multiple requests
-	for i := 0; i < 10; i++ {
-		req, err := protocol.NewRequest(uint64(i), "counter", map[string]interface{}{
-			"value": i,
+	for requestIndex := 0; requestIndex < 10; requestIndex++ {
+		request, err := protocol.NewRequest(uint64(requestIndex), "counter", map[string]interface{}{
+			"value": requestIndex,
 		})
 		if err != nil {
-			t.Fatalf("Failed to create request %d: %v", i, err)
+			t.Fatalf("Failed to create request %d: %v", requestIndex, err)
 		}
 
 		// Send request
-		reqData, err := req.Marshal()
+		encodedRequest, err := request.Marshal()
 		if err != nil {
-			t.Fatalf("Failed to marshal request %d: %v", i, err)
+			t.Fatalf("Failed to marshal request %d: %v", requestIndex, err)
 		}
 
-		if err := framer.WriteMessage(reqData); err != nil {
-			t.Fatalf("Failed to write message %d: %v", i, err)
+		if err := framer.WriteMessage(encodedRequest); err != nil {
+			t.Fatalf("Failed to write message %d: %v", requestIndex, err)
 		}
 
 		// Read response
-		respData, err := framer.ReadMessage()
+		encodedResponse, err := framer.ReadMessage()
 		if err != nil {
-			t.Fatalf("Failed to read response %d: %v", i, err)
+			t.Fatalf("Failed to read response %d: %v", requestIndex, err)
 		}
 
-		var resp protocol.Response
-		if err := resp.Unmarshal(respData); err != nil {
-			t.Fatalf("Failed to unmarshal response %d: %v", i, err)
+		var response protocol.Response
+		if err := response.Unmarshal(encodedResponse); err != nil {
+			t.Fatalf("Failed to unmarshal response %d: %v", requestIndex, err)
 		}
 
-		if !resp.OK {
-			t.Errorf("Response %d not OK: %s", i, resp.ErrorMsg)
+		if !response.OK {
+			t.Errorf("Response %d not OK: %s", requestIndex, response.ErrorMsg)
 		}
 
-		var result map[string]interface{}
-		if err := resp.UnmarshalBody(&result); err != nil {
-			t.Fatalf("Failed to unmarshal body %d: %v", i, err)
+		var responseBody map[string]interface{}
+		if err := response.UnmarshalBody(&responseBody); err != nil {
+			t.Fatalf("Failed to unmarshal body %d: %v", requestIndex, err)
 		}
 
-		expected := float64(i + 1)
-		if result["value"].(float64) != expected {
-			t.Errorf("Request %d: expected value %v, got %v", i, expected, result["value"])
+		expectedCounter := float64(requestIndex + 1)
+		if responseBody["value"].(float64) != expectedCounter {
+			t.Errorf("Request %d: expected value %v, got %v", requestIndex, expectedCounter, responseBody["value"])
 		}
 
 		// Verify response ID matches request ID
-		if resp.ID != uint64(i) {
-			t.Errorf("Request %d: response ID mismatch, got %d", i, resp.ID)
+		if response.ID != uint64(requestIndex) {
+			t.Errorf("Request %d: response ID mismatch, got %d", requestIndex, response.ID)
 		}
 	}
 }

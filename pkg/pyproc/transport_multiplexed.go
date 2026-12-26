@@ -20,38 +20,38 @@ type MultiplexedTransport struct {
 	framer *framing.Framer
 
 	// Request tracking
-	requestID atomic.Uint64
-	pending   map[uint64]*pendingRequest
-	mu        sync.RWMutex
-	writeMu   sync.Mutex
+	requestIDCounter atomic.Uint64
+	pendingByID      map[uint64]*pendingCall
+	pendingMu        sync.RWMutex
+	writeMu          sync.Mutex
 
 	// Connection state
-	closed    atomic.Bool
-	closeOnce sync.Once
-	closeCh   chan struct{}
+	closed     atomic.Bool
+	closeOnce  sync.Once
+	stopReader chan struct{}
 
 	// Reader goroutine
-	readerWg sync.WaitGroup
+	readerWG sync.WaitGroup
 }
 
-// pendingRequest tracks an in-flight request
-type pendingRequest struct {
-	id          uint64
-	responseCh  chan *protocol.Response
-	errCh       chan error
-	cleanupOnce sync.Once
+// pendingCall routes a response or transport error to the waiting caller.
+type pendingCall struct {
+	requestID      uint64
+	responseCh     chan *protocol.Response
+	transportErrCh chan error
+	unregisterOnce sync.Once
 }
 
-func (p *pendingRequest) cleanup(t *MultiplexedTransport) {
-	p.cleanupOnce.Do(func() {
-		t.mu.Lock()
-		delete(t.pending, p.id)
-		t.mu.Unlock()
+func (p *pendingCall) unregister(transport *MultiplexedTransport) {
+	p.unregisterOnce.Do(func() {
+		transport.pendingMu.Lock()
+		delete(transport.pendingByID, p.requestID)
+		transport.pendingMu.Unlock()
 	})
 }
 
-var marshalRequest = func(req *protocol.Request) ([]byte, error) {
-	return req.Marshal()
+var marshalMultiplexedRequest = func(request *protocol.Request) ([]byte, error) {
+	return request.Marshal()
 }
 
 // NewMultiplexedTransport creates a new multiplexed transport
@@ -61,10 +61,10 @@ func NewMultiplexedTransport(config TransportConfig, logger *Logger) (*Multiplex
 	}
 
 	transport := &MultiplexedTransport{
-		config:  config,
-		logger:  logger,
-		pending: make(map[uint64]*pendingRequest),
-		closeCh: make(chan struct{}),
+		config:      config,
+		logger:      logger,
+		pendingByID: make(map[uint64]*pendingCall),
+		stopReader:  make(chan struct{}),
 	}
 
 	// Connect to the socket
@@ -73,21 +73,21 @@ func NewMultiplexedTransport(config TransportConfig, logger *Logger) (*Multiplex
 	}
 
 	// Start the reader goroutine
-	transport.readerWg.Add(1)
-	go transport.readLoop()
+	transport.readerWG.Add(1)
+	go transport.dispatchResponses()
 
 	return transport, nil
 }
 
 // connect establishes the connection
 func (t *MultiplexedTransport) connect() error {
-	timeout := 5 * time.Second
-	if timeoutVal, ok := t.config.Options["timeout"].(time.Duration); ok {
-		timeout = timeoutVal
+	dialTimeout := 5 * time.Second
+	if configuredDialTimeout, ok := t.config.Options["timeout"].(time.Duration); ok {
+		dialTimeout = configuredDialTimeout
 	}
 
 	// Connect with timeout
-	conn, err := net.DialTimeout("unix", t.config.Address, timeout)
+	conn, err := net.DialTimeout("unix", t.config.Address, dialTimeout)
 	if err != nil {
 		return fmt.Errorf("failed to connect to %s: %w", t.config.Address, err)
 	}
@@ -99,83 +99,83 @@ func (t *MultiplexedTransport) connect() error {
 	return nil
 }
 
-// readLoop continuously reads responses from the connection
-func (t *MultiplexedTransport) readLoop() {
-	defer t.readerWg.Done()
+// dispatchResponses routes each response to the call with the matching request ID.
+func (t *MultiplexedTransport) dispatchResponses() {
+	defer t.readerWG.Done()
 
 	for {
 		select {
-		case <-t.closeCh:
+		case <-t.stopReader:
 			return
 		default:
 		}
 
 		// Read a frame
-		frame, err := t.framer.ReadFrame()
+		responseFrame, err := t.framer.ReadFrame()
 		if err != nil {
 			if t.closed.Load() {
 				return // Expected on shutdown
 			}
 			t.logger.Error("failed to read frame", "error", err)
-			t.handleReadError(err)
+			t.shutdownOnReadError(err)
 			return
 		}
 
 		// Parse response
-		var resp protocol.Response
-		if err := resp.Unmarshal(frame.Payload); err != nil {
+		var response protocol.Response
+		if err := response.Unmarshal(responseFrame.Payload); err != nil {
 			t.logger.Error("failed to unmarshal response", "error", err)
 			continue
 		}
 
 		// Prefer request ID from payload; fall back to frame header if present.
-		if resp.ID == 0 && frame.Header.RequestID != 0 {
-			resp.ID = frame.Header.RequestID
+		if response.ID == 0 && responseFrame.Header.RequestID != 0 {
+			response.ID = responseFrame.Header.RequestID
 		}
 
 		// Find pending request
-		t.mu.RLock()
-		pending, ok := t.pending[resp.ID]
-		t.mu.RUnlock()
+		t.pendingMu.RLock()
+		call, ok := t.pendingByID[response.ID]
+		t.pendingMu.RUnlock()
 
 		if !ok {
-			t.logger.Warn("received response for unknown request", "id", resp.ID)
+			t.logger.Warn("received response for unknown request", "id", response.ID)
 			continue
 		}
 
 		// Deliver response
 		select {
-		case pending.responseCh <- &resp:
+		case call.responseCh <- &response:
 		default:
 			// Caller may have already timed out or exited
 		}
 	}
 }
 
-// handleReadError handles errors from the read loop
-func (t *MultiplexedTransport) handleReadError(err error) {
-	t.mu.RLock()
-	pendingList := make([]*pendingRequest, 0, len(t.pending))
-	for _, pending := range t.pending {
-		pendingList = append(pendingList, pending)
+// shutdownOnReadError fails pending calls and marks the transport as closed.
+func (t *MultiplexedTransport) shutdownOnReadError(err error) {
+	t.pendingMu.RLock()
+	pendingCalls := make([]*pendingCall, 0, len(t.pendingByID))
+	for _, call := range t.pendingByID {
+		pendingCalls = append(pendingCalls, call)
 	}
-	t.mu.RUnlock()
+	t.pendingMu.RUnlock()
 
 	// Notify all pending requests of the error
-	for _, pending := range pendingList {
+	for _, call := range pendingCalls {
 		select {
-		case pending.errCh <- fmt.Errorf("connection error: %w", err):
+		case call.transportErrCh <- fmt.Errorf("connection error: %w", err):
 		default:
 		}
-		pending.cleanup(t)
+		call.unregister(t)
 	}
 
 	// Close the transport
 	t.closed.Store(true)
 	select {
-	case <-t.closeCh:
+	case <-t.stopReader:
 	default:
-		close(t.closeCh)
+		close(t.stopReader)
 	}
 }
 
@@ -184,75 +184,75 @@ func (t *MultiplexedTransport) Call(ctx context.Context, req *protocol.Request) 
 	if t.closed.Load() {
 		return nil, fmt.Errorf("transport is closed")
 	}
-	start := time.Now()
+	callStart := time.Now()
 
 	// Generate request ID
-	requestID := t.requestID.Add(1)
+	requestID := t.requestIDCounter.Add(1)
 	req.ID = requestID
 
 	// Create pending request
-	pending := &pendingRequest{
-		id:         requestID,
-		responseCh: make(chan *protocol.Response, 1),
-		errCh:      make(chan error, 1),
+	call := &pendingCall{
+		requestID:      requestID,
+		responseCh:     make(chan *protocol.Response, 1),
+		transportErrCh: make(chan error, 1),
 	}
 
 	// Register pending request
-	t.mu.Lock()
-	t.pending[requestID] = pending
-	t.mu.Unlock()
+	t.pendingMu.Lock()
+	t.pendingByID[requestID] = call
+	t.pendingMu.Unlock()
 
 	// Clean up on exit
-	defer pending.cleanup(t)
+	defer call.unregister(t)
 
 	// Marshal request
-	reqData, err := marshalRequest(req)
+	encodedRequest, err := marshalMultiplexedRequest(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
 	// Create and write frame
-	frame := framing.NewFrame(requestID, reqData)
+	requestFrame := framing.NewFrame(requestID, encodedRequest)
 	select {
 	case <-ctx.Done():
-		return nil, timeoutErrorForContext(ctx, start)
+		return nil, timeoutErrorForContext(ctx, callStart)
 	default:
 	}
 
 	t.writeMu.Lock()
-	err = t.framer.WriteFrame(frame)
+	err = t.framer.WriteFrame(requestFrame)
 	t.writeMu.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("failed to write frame: %w", err)
 	}
 
 	transportTimeout := 30 * time.Second
-	if timeoutVal, ok := t.config.Options["request_timeout"].(time.Duration); ok {
-		transportTimeout = timeoutVal
+	if configuredRequestTimeout, ok := t.config.Options["request_timeout"].(time.Duration); ok {
+		transportTimeout = configuredRequestTimeout
 	}
-	deadline, kind, hasDeadline := effectiveDeadline(ctx, start, nil, transportTimeout)
-	var timerCh <-chan time.Time
-	var timer *time.Timer
-	if hasDeadline && kind != TimeoutKindContext {
-		timeout := timeoutDuration(start, deadline)
-		timer = time.NewTimer(timeout)
-		timerCh = timer.C
-		defer timer.Stop()
+	deadline, timeoutKind, hasDeadline := effectiveDeadline(ctx, callStart, nil, transportTimeout)
+	var responseTimeoutCh <-chan time.Time
+	var responseTimer *time.Timer
+	if hasDeadline && timeoutKind != TimeoutKindContext {
+		responseTimeout := timeoutDuration(callStart, deadline)
+		responseTimer = time.NewTimer(responseTimeout)
+		responseTimeoutCh = responseTimer.C
+		defer responseTimer.Stop()
 	}
 
 	// Wait for response
 	select {
-	case resp := <-pending.responseCh:
-		return resp, nil
-	case err := <-pending.errCh:
+	case response := <-call.responseCh:
+		return response, nil
+	case err := <-call.transportErrCh:
 		return nil, err
 	case <-ctx.Done():
 		if ctx.Err() == context.DeadlineExceeded {
-			return nil, newTimeoutError(TimeoutKindContext, timeoutDuration(start, deadline), context.DeadlineExceeded)
+			return nil, newTimeoutError(TimeoutKindContext, timeoutDuration(callStart, deadline), context.DeadlineExceeded)
 		}
 		return nil, ctx.Err()
-	case <-timerCh:
-		return nil, newTimeoutError(kind, timeoutDuration(start, deadline), context.DeadlineExceeded)
+	case <-responseTimeoutCh:
+		return nil, newTimeoutError(timeoutKind, timeoutDuration(callStart, deadline), context.DeadlineExceeded)
 	}
 }
 
@@ -263,9 +263,9 @@ func (t *MultiplexedTransport) Close() error {
 	t.closeOnce.Do(func() {
 		t.closed.Store(true)
 		select {
-		case <-t.closeCh:
+		case <-t.stopReader:
 		default:
-			close(t.closeCh)
+			close(t.stopReader)
 		}
 
 		// Close connection
@@ -274,21 +274,21 @@ func (t *MultiplexedTransport) Close() error {
 		}
 
 		// Wait for reader to finish
-		t.readerWg.Wait()
+		t.readerWG.Wait()
 
 		// Clean up pending requests
-		t.mu.RLock()
-		pendingList := make([]*pendingRequest, 0, len(t.pending))
-		for _, pending := range t.pending {
-			pendingList = append(pendingList, pending)
+		t.pendingMu.RLock()
+		pendingCalls := make([]*pendingCall, 0, len(t.pendingByID))
+		for _, call := range t.pendingByID {
+			pendingCalls = append(pendingCalls, call)
 		}
-		t.mu.RUnlock()
-		for _, pending := range pendingList {
+		t.pendingMu.RUnlock()
+		for _, call := range pendingCalls {
 			select {
-			case pending.errCh <- fmt.Errorf("transport closed"):
+			case call.transportErrCh <- fmt.Errorf("transport closed"):
 			default:
 			}
-			pending.cleanup(t)
+			call.unregister(t)
 		}
 	})
 

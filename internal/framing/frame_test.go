@@ -25,9 +25,9 @@ func TestFrame(t *testing.T) {
 				frame.Header.Magic[0], frame.Header.Magic[1], MagicByte1, MagicByte2)
 		}
 
-		expectedLength := uint32(FrameHeaderSize + len(payload))
-		if frame.Header.Length != expectedLength {
-			t.Errorf("Length mismatch: got %d, want %d", frame.Header.Length, expectedLength)
+		expectedFrameSize := uint32(FrameHeaderSize + len(payload))
+		if frame.Header.Length != expectedFrameSize {
+			t.Errorf("Length mismatch: got %d, want %d", frame.Header.Length, expectedFrameSize)
 		}
 	})
 
@@ -38,10 +38,10 @@ func TestFrame(t *testing.T) {
 		originalFrame := NewFrame(requestID, payload)
 
 		// Marshal
-		data := originalFrame.Marshal()
+		encodedFrame := originalFrame.Marshal()
 
 		// Unmarshal
-		decodedFrame, err := UnmarshalFrame(data)
+		decodedFrame, err := UnmarshalFrame(encodedFrame)
 		if err != nil {
 			t.Fatalf("UnmarshalFrame failed: %v", err)
 		}
@@ -89,11 +89,11 @@ func TestFrame(t *testing.T) {
 	})
 
 	t.Run("Invalid Magic Bytes", func(t *testing.T) {
-		data := make([]byte, FrameHeaderSize+10)
-		data[0] = 0xFF // Invalid magic byte
-		data[1] = 0xFF
+		encodedFrame := make([]byte, FrameHeaderSize+10)
+		encodedFrame[0] = 0xFF // Invalid magic byte
+		encodedFrame[1] = 0xFF
 
-		_, err := UnmarshalFrame(data)
+		_, err := UnmarshalFrame(encodedFrame)
 		if err == nil {
 			t.Error("UnmarshalFrame should fail with invalid magic bytes")
 		}
@@ -101,12 +101,12 @@ func TestFrame(t *testing.T) {
 
 	t.Run("CRC32C Mismatch", func(t *testing.T) {
 		frame := NewFrame(123, []byte("Test"))
-		data := frame.Marshal()
+		encodedFrame := frame.Marshal()
 
 		// Corrupt the CRC32C field
-		data[14] ^= 0xFF
+		encodedFrame[14] ^= 0xFF
 
-		_, err := UnmarshalFrame(data)
+		_, err := UnmarshalFrame(encodedFrame)
 		if err == nil {
 			t.Error("UnmarshalFrame should fail with CRC32C mismatch")
 		}
@@ -115,8 +115,8 @@ func TestFrame(t *testing.T) {
 	t.Run("Empty Payload", func(t *testing.T) {
 		frame := NewFrame(999, []byte{})
 
-		data := frame.Marshal()
-		decodedFrame, err := UnmarshalFrame(data)
+		encodedFrame := frame.Marshal()
+		decodedFrame, err := UnmarshalFrame(encodedFrame)
 		if err != nil {
 			t.Fatalf("UnmarshalFrame failed for empty payload: %v", err)
 		}
@@ -129,8 +129,8 @@ func TestFrame(t *testing.T) {
 
 func TestEnhancedFramer(t *testing.T) {
 	t.Run("Enhanced Mode Read/Write", func(t *testing.T) {
-		var buf bytes.Buffer
-		framer := NewEnhancedFramer(&buf)
+		var stream bytes.Buffer
+		framer := NewEnhancedFramer(&stream)
 
 		// Write frame
 		frame := NewFrame(42, []byte("Enhanced frame test"))
@@ -139,38 +139,38 @@ func TestEnhancedFramer(t *testing.T) {
 		}
 
 		// Read frame
-		readFrame, err := framer.ReadFrame()
+		receivedFrame, err := framer.ReadFrame()
 		if err != nil {
 			t.Fatalf("ReadFrame failed: %v", err)
 		}
 
-		if readFrame.Header.RequestID != 42 {
-			t.Errorf("RequestID mismatch: got %d, want 42", readFrame.Header.RequestID)
+		if receivedFrame.Header.RequestID != 42 {
+			t.Errorf("RequestID mismatch: got %d, want 42", receivedFrame.Header.RequestID)
 		}
 
-		if !bytes.Equal(readFrame.Payload, frame.Payload) {
-			t.Errorf("Payload mismatch: got %s, want %s", readFrame.Payload, frame.Payload)
+		if !bytes.Equal(receivedFrame.Payload, frame.Payload) {
+			t.Errorf("Payload mismatch: got %s, want %s", receivedFrame.Payload, frame.Payload)
 		}
 	})
 
 	t.Run("Backward Compatibility", func(t *testing.T) {
-		var buf bytes.Buffer
+		var stream bytes.Buffer
 
 		// Write with standard framer
-		standardFramer := NewFramer(&buf)
+		standardFramer := NewFramer(&stream)
 		message := []byte("Standard message")
 		if err := standardFramer.WriteMessage(message); err != nil {
 			t.Fatalf("WriteMessage failed: %v", err)
 		}
 
 		// Read with standard framer
-		readMessage, err := standardFramer.ReadMessage()
+		receivedMessage, err := standardFramer.ReadMessage()
 		if err != nil {
 			t.Fatalf("ReadMessage failed: %v", err)
 		}
 
-		if !bytes.Equal(readMessage, message) {
-			t.Errorf("Message mismatch: got %s, want %s", readMessage, message)
+		if !bytes.Equal(receivedMessage, message) {
+			t.Errorf("Message mismatch: got %s, want %s", receivedMessage, message)
 		}
 	})
 }
@@ -194,10 +194,10 @@ func BenchmarkFrame(b *testing.B) {
 
 	b.Run("Unmarshal", func(b *testing.B) {
 		frame := NewFrame(1, payload)
-		data := frame.Marshal()
+		encodedFrame := frame.Marshal()
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
-			_, _ = UnmarshalFrame(data)
+			_, _ = UnmarshalFrame(encodedFrame)
 		}
 	})
 

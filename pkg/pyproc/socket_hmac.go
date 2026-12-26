@@ -42,28 +42,28 @@ func (h *HMACAuth) AuthenticateClient(conn net.Conn) error {
 	defer func() { _ = conn.SetDeadline(time.Time{}) }() // Reset deadline
 
 	// Read challenge from server
-	challenge := make([]byte, 32)
-	if _, err := io.ReadFull(conn, challenge); err != nil {
+	serverChallenge := make([]byte, 32)
+	if _, err := io.ReadFull(conn, serverChallenge); err != nil {
 		return fmt.Errorf("failed to read challenge: %w", err)
 	}
 
 	// Compute HMAC response
 	mac := hmac.New(sha256.New, h.secret)
-	mac.Write(challenge)
-	response := mac.Sum(nil)
+	mac.Write(serverChallenge)
+	clientMAC := mac.Sum(nil)
 
 	// Send response
-	if _, err := conn.Write(response); err != nil {
+	if _, err := conn.Write(clientMAC); err != nil {
 		return fmt.Errorf("failed to send response: %w", err)
 	}
 
 	// Read authentication result
-	result := make([]byte, 1)
-	if _, err := io.ReadFull(conn, result); err != nil {
+	authStatus := make([]byte, 1)
+	if _, err := io.ReadFull(conn, authStatus); err != nil {
 		return fmt.Errorf("failed to read auth result: %w", err)
 	}
 
-	if result[0] != 1 {
+	if authStatus[0] != 1 {
 		return fmt.Errorf("authentication failed")
 	}
 
@@ -79,28 +79,28 @@ func (h *HMACAuth) AuthenticateServer(conn net.Conn) error {
 	defer func() { _ = conn.SetDeadline(time.Time{}) }() // Reset deadline
 
 	// Generate random challenge
-	challenge := make([]byte, 32)
-	if _, err := rand.Read(challenge); err != nil {
+	serverChallenge := make([]byte, 32)
+	if _, err := rand.Read(serverChallenge); err != nil {
 		return fmt.Errorf("failed to generate challenge: %w", err)
 	}
 
 	// Send challenge to client
-	if _, err := conn.Write(challenge); err != nil {
+	if _, err := conn.Write(serverChallenge); err != nil {
 		return fmt.Errorf("failed to send challenge: %w", err)
 	}
 
 	// Read response from client
-	response := make([]byte, 32)
-	if _, err := io.ReadFull(conn, response); err != nil {
+	clientMAC := make([]byte, 32)
+	if _, err := io.ReadFull(conn, clientMAC); err != nil {
 		return fmt.Errorf("failed to read response: %w", err)
 	}
 
 	// Verify HMAC
 	mac := hmac.New(sha256.New, h.secret)
-	mac.Write(challenge)
-	expected := mac.Sum(nil)
+	mac.Write(serverChallenge)
+	expectedMAC := mac.Sum(nil)
 
-	if !hmac.Equal(response, expected) {
+	if !hmac.Equal(clientMAC, expectedMAC) {
 		// Authentication failed
 		_, _ = conn.Write([]byte{0})
 		return fmt.Errorf("HMAC verification failed")
@@ -121,12 +121,12 @@ const maxPendingHandshakes = 64
 // HMACListener wraps a listener with HMAC authentication
 type HMACListener struct {
 	net.Listener
-	auth *HMACAuth
+	authenticator *HMACAuth
 
-	startOnce sync.Once
-	closeOnce sync.Once
-	results   chan acceptResult
-	done      chan struct{}
+	startAcceptOnce sync.Once
+	closeOnce       sync.Once
+	acceptResults   chan acceptResult
+	closed          chan struct{}
 }
 
 type acceptResult struct {
@@ -137,10 +137,10 @@ type acceptResult struct {
 // NewHMACListener creates a new HMAC-authenticated listener
 func NewHMACListener(listener net.Listener, secret []byte) *HMACListener {
 	return &HMACListener{
-		Listener: listener,
-		auth:     NewHMACAuth(secret),
-		results:  make(chan acceptResult),
-		done:     make(chan struct{}),
+		Listener:      listener,
+		authenticator: NewHMACAuth(secret),
+		acceptResults: make(chan acceptResult),
+		closed:        make(chan struct{}),
 	}
 }
 
@@ -148,56 +148,56 @@ func NewHMACListener(listener net.Listener, secret []byte) *HMACListener {
 // and connections that fail authentication are closed and skipped, so a client
 // without the secret can neither stall nor stop the server.
 func (l *HMACListener) Accept() (net.Conn, error) {
-	l.startOnce.Do(func() { go l.acceptLoop() })
+	l.startAcceptOnce.Do(func() { go l.acceptLoop() })
 	select {
-	case res := <-l.results:
-		return res.conn, res.err
-	case <-l.done:
+	case result := <-l.acceptResults:
+		return result.conn, result.err
+	case <-l.closed:
 		return nil, net.ErrClosed
 	}
 }
 
 // Close closes the underlying listener and unblocks Accept.
 func (l *HMACListener) Close() error {
-	l.closeOnce.Do(func() { close(l.done) })
+	l.closeOnce.Do(func() { close(l.closed) })
 	return l.Listener.Close()
 }
 
 func (l *HMACListener) acceptLoop() {
-	pending := make(chan struct{}, maxPendingHandshakes)
+	handshakeSlots := make(chan struct{}, maxPendingHandshakes)
 	for {
 		select {
-		case pending <- struct{}{}:
-		case <-l.done:
+		case handshakeSlots <- struct{}{}:
+		case <-l.closed:
 			return
 		}
 		conn, err := l.Listener.Accept()
 		if err != nil {
-			<-pending
-			if !l.deliver(acceptResult{err: err}) {
+			<-handshakeSlots
+			if !l.deliverAcceptResult(acceptResult{err: err}) {
 				return
 			}
 			continue
 		}
 		go func() {
-			defer func() { <-pending }()
-			if err := l.auth.AuthenticateServer(conn); err != nil {
+			defer func() { <-handshakeSlots }()
+			if err := l.authenticator.AuthenticateServer(conn); err != nil {
 				_ = conn.Close()
 				return
 			}
-			if !l.deliver(acceptResult{conn: conn}) {
+			if !l.deliverAcceptResult(acceptResult{conn: conn}) {
 				_ = conn.Close()
 			}
 		}()
 	}
 }
 
-// deliver hands a result to Accept and reports whether the listener is still open.
-func (l *HMACListener) deliver(res acceptResult) bool {
+// deliverAcceptResult sends the connection or error to Accept unless the listener has closed.
+func (l *HMACListener) deliverAcceptResult(result acceptResult) bool {
 	select {
-	case l.results <- res:
+	case l.acceptResults <- result:
 		return true
-	case <-l.done:
+	case <-l.closed:
 		return false
 	}
 }
@@ -210,19 +210,19 @@ type SecureConn struct {
 
 // DialSecure dials a connection with HMAC authentication
 func DialSecure(network, address string, secret []byte) (*SecureConn, error) {
-	conn, err := net.Dial(network, address)
+	clientConn, err := net.Dial(network, address)
 	if err != nil {
 		return nil, err
 	}
 
-	auth := NewHMACAuth(secret)
-	if err := auth.AuthenticateClient(conn); err != nil {
-		_ = conn.Close()
+	authenticator := NewHMACAuth(secret)
+	if err := authenticator.AuthenticateClient(clientConn); err != nil {
+		_ = clientConn.Close()
 		return nil, fmt.Errorf("authentication failed: %w", err)
 	}
 
 	return &SecureConn{
-		Conn:          conn,
+		Conn:          clientConn,
 		authenticated: true,
 	}, nil
 }
@@ -234,8 +234,8 @@ func (c *SecureConn) IsAuthenticated() bool {
 
 // SecretFromString creates a secret from a string
 func SecretFromString(s string) []byte {
-	h := sha256.Sum256([]byte(s))
-	return h[:]
+	secretHash := sha256.Sum256([]byte(s))
+	return secretHash[:]
 }
 
 // SecretFromHex decodes a hex-encoded secret

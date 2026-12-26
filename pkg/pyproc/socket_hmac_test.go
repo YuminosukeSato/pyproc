@@ -9,31 +9,31 @@ import (
 
 func TestNewHMACAuth(t *testing.T) {
 	secret := []byte("test-secret-key")
-	auth := NewHMACAuth(secret)
+	authenticator := NewHMACAuth(secret)
 
-	if auth == nil {
+	if authenticator == nil {
 		t.Fatal("expected non-nil HMACAuth")
-	} else if !bytes.Equal(auth.secret, secret) {
+	} else if !bytes.Equal(authenticator.secret, secret) {
 		t.Error("secret mismatch")
 	}
 }
 
 func TestGenerateSecret(t *testing.T) {
-	secret1, err := GenerateSecret()
+	firstSecret, err := GenerateSecret()
 	if err != nil {
 		t.Fatalf("GenerateSecret failed: %v", err)
 	}
 
-	if len(secret1) != 32 {
-		t.Errorf("expected 32 bytes, got %d", len(secret1))
+	if len(firstSecret) != 32 {
+		t.Errorf("expected 32 bytes, got %d", len(firstSecret))
 	}
 
-	secret2, err := GenerateSecret()
+	secondSecret, err := GenerateSecret()
 	if err != nil {
 		t.Fatalf("GenerateSecret failed: %v", err)
 	}
 
-	if bytes.Equal(secret1, secret2) {
+	if bytes.Equal(firstSecret, secondSecret) {
 		t.Error("generated secrets should be unique")
 	}
 }
@@ -45,30 +45,30 @@ func TestSecretFromString(t *testing.T) {
 		t.Errorf("expected 32 bytes (SHA256 output), got %d", len(secret))
 	}
 
-	secret2 := SecretFromString("my-password")
-	if !bytes.Equal(secret, secret2) {
+	samePasswordSecret := SecretFromString("my-password")
+	if !bytes.Equal(secret, samePasswordSecret) {
 		t.Error("same input should produce same secret")
 	}
 
-	secret3 := SecretFromString("different-password")
-	if bytes.Equal(secret, secret3) {
+	differentPasswordSecret := SecretFromString("different-password")
+	if bytes.Equal(secret, differentPasswordSecret) {
 		t.Error("different input should produce different secret")
 	}
 }
 
 func TestSecretFromHex(t *testing.T) {
-	hexStr := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	secret, err := SecretFromHex(hexStr)
+	hexSecret := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	decodedSecret, err := SecretFromHex(hexSecret)
 	if err != nil {
 		t.Fatalf("SecretFromHex failed: %v", err)
 	}
 
-	if len(secret) != 32 {
-		t.Errorf("expected 32 bytes, got %d", len(secret))
+	if len(decodedSecret) != 32 {
+		t.Errorf("expected 32 bytes, got %d", len(decodedSecret))
 	}
 
-	expected, _ := hex.DecodeString(hexStr)
-	if !bytes.Equal(secret, expected) {
+	expectedSecret, _ := hex.DecodeString(hexSecret)
+	if !bytes.Equal(decodedSecret, expectedSecret) {
 		t.Error("decoded secret mismatch")
 	}
 }
@@ -84,9 +84,9 @@ func TestHMACAuthClientServer(t *testing.T) {
 	requireUnixSocket(t)
 	socketPath := tempSocketPath(t, "hmac-test")
 
-	secret := []byte("shared-secret-key-for-testing")
-	serverAuth := NewHMACAuth(secret)
-	clientAuth := NewHMACAuth(secret)
+	sharedSecret := []byte("shared-secret-key-for-testing")
+	serverAuth := NewHMACAuth(sharedSecret)
+	clientAuth := NewHMACAuth(sharedSecret)
 
 	listener, err := net.Listen("unix", socketPath)
 	if err != nil {
@@ -94,15 +94,15 @@ func TestHMACAuthClientServer(t *testing.T) {
 	}
 	defer func() { _ = listener.Close() }()
 
-	serverErr := make(chan error, 1)
+	serverAuthErrCh := make(chan error, 1)
 	go func() {
-		conn, err := listener.Accept()
+		serverConn, err := listener.Accept()
 		if err != nil {
-			serverErr <- err
+			serverAuthErrCh <- err
 			return
 		}
-		defer func() { _ = conn.Close() }()
-		serverErr <- serverAuth.AuthenticateServer(conn)
+		defer func() { _ = serverConn.Close() }()
+		serverAuthErrCh <- serverAuth.AuthenticateServer(serverConn)
 	}()
 
 	clientConn, err := net.Dial("unix", socketPath)
@@ -116,7 +116,7 @@ func TestHMACAuthClientServer(t *testing.T) {
 		t.Errorf("client authentication failed: %v", err)
 	}
 
-	if err := <-serverErr; err != nil {
+	if err := <-serverAuthErrCh; err != nil {
 		t.Errorf("server authentication failed: %v", err)
 	}
 }
@@ -134,15 +134,15 @@ func TestHMACAuthWrongSecret(t *testing.T) {
 	}
 	defer func() { _ = listener.Close() }()
 
-	serverErr := make(chan error, 1)
+	serverAuthErrCh := make(chan error, 1)
 	go func() {
-		conn, err := listener.Accept()
+		serverConn, err := listener.Accept()
 		if err != nil {
-			serverErr <- err
+			serverAuthErrCh <- err
 			return
 		}
-		defer func() { _ = conn.Close() }()
-		serverErr <- serverAuth.AuthenticateServer(conn)
+		defer func() { _ = serverConn.Close() }()
+		serverAuthErrCh <- serverAuth.AuthenticateServer(serverConn)
 	}()
 
 	clientConn, err := net.Dial("unix", socketPath)
@@ -156,7 +156,7 @@ func TestHMACAuthWrongSecret(t *testing.T) {
 		t.Error("expected authentication to fail with wrong secret")
 	}
 
-	if err := <-serverErr; err == nil {
+	if err := <-serverAuthErrCh; err == nil {
 		t.Error("expected server to detect authentication failure")
 	}
 }
@@ -176,7 +176,7 @@ func TestNewHMACListener(t *testing.T) {
 	if hmacListener == nil {
 		t.Fatal("expected non-nil HMACListener")
 	} else {
-		if hmacListener.auth == nil {
+		if hmacListener.authenticator == nil {
 			t.Error("expected non-nil auth in HMACListener")
 		}
 		_ = hmacListener.Close()
@@ -184,16 +184,16 @@ func TestNewHMACListener(t *testing.T) {
 }
 
 func TestSecureConnIsAuthenticated(t *testing.T) {
-	conn := &SecureConn{
+	secureConn := &SecureConn{
 		authenticated: true,
 	}
 
-	if !conn.IsAuthenticated() {
+	if !secureConn.IsAuthenticated() {
 		t.Error("expected IsAuthenticated to return true")
 	}
 
-	conn.authenticated = false
-	if conn.IsAuthenticated() {
+	secureConn.authenticated = false
+	if secureConn.IsAuthenticated() {
 		t.Error("expected IsAuthenticated to return false")
 	}
 }

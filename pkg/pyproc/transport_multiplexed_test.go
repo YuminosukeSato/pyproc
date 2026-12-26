@@ -17,10 +17,10 @@ func TestMultiplexedTransport(t *testing.T) {
 	requireUnixSocket(t)
 	t.Run("Concurrent Requests", func(t *testing.T) {
 		// Start a test worker
-		tmpDir := filepath.Join("/tmp", "pyproc")
-		_ = os.MkdirAll(tmpDir, 0o755)
-		socketPath := filepath.Join(tmpDir, fmt.Sprintf("mux-%d.sock", time.Now().UnixNano()))
-		cfg := WorkerConfig{
+		socketDir := filepath.Join("/tmp", "pyproc")
+		_ = os.MkdirAll(socketDir, 0o755)
+		socketPath := filepath.Join(socketDir, fmt.Sprintf("mux-%d.sock", time.Now().UnixNano()))
+		workerConfig := WorkerConfig{
 			ID:           "test-worker",
 			SocketPath:   socketPath,
 			PythonExec:   "python3",
@@ -29,10 +29,10 @@ func TestMultiplexedTransport(t *testing.T) {
 		}
 
 		logger := NewLogger(LoggingConfig{Level: "debug"})
-		worker := NewWorker(cfg, logger)
+		worker := NewWorker(workerConfig, logger)
 
-		ctx := context.Background()
-		if err := worker.Start(ctx); err != nil {
+		workerCtx := context.Background()
+		if err := worker.Start(workerCtx); err != nil {
 			t.Fatalf("Failed to start worker: %v", err)
 		}
 		defer func() { _ = worker.Stop() }()
@@ -40,7 +40,7 @@ func TestMultiplexedTransport(t *testing.T) {
 		// Create multiplexed transport
 		transportConfig := TransportConfig{
 			Type:    "multiplexed",
-			Address: cfg.SocketPath,
+			Address: workerConfig.SocketPath,
 			Options: map[string]interface{}{
 				"timeout": 5 * time.Second,
 			},
@@ -51,69 +51,69 @@ func TestMultiplexedTransport(t *testing.T) {
 
 		// Send multiple concurrent requests
 		const numRequests = 10
-		var wg sync.WaitGroup
-		errors := make(chan error, numRequests)
-		ready := make(chan struct{}, numRequests)
-		start := make(chan struct{})
+		var calls sync.WaitGroup
+		callErrors := make(chan error, numRequests)
+		callsReady := make(chan struct{}, numRequests)
+		startCalls := make(chan struct{})
 
 		for i := 0; i < numRequests; i++ {
-			wg.Add(1)
-			go func(id int) {
-				defer wg.Done()
+			calls.Add(1)
+			go func(inputValue int) {
+				defer calls.Done()
 
 				// Create request
-				req, err := protocol.NewRequest(0, "predict", map[string]interface{}{
-					"value": id,
+				request, err := protocol.NewRequest(0, "predict", map[string]interface{}{
+					"value": inputValue,
 				})
 				if err != nil {
-					errors <- err
+					callErrors <- err
 					return
 				}
 
-				ready <- struct{}{}
-				<-start
+				callsReady <- struct{}{}
+				<-startCalls
 
 				// Send request
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				defer cancel()
 
-				resp, err := transport.Call(ctx, req)
+				response, err := transport.Call(ctx, request)
 				if err != nil {
-					errors <- err
+					callErrors <- err
 					return
 				}
 
 				// Verify response
-				if !resp.OK {
-					errors <- resp.Error()
+				if !response.OK {
+					callErrors <- response.Error()
 					return
 				}
 
-				var result map[string]interface{}
-				if err := resp.UnmarshalBody(&result); err != nil {
-					errors <- err
+				var prediction map[string]interface{}
+				if err := response.UnmarshalBody(&prediction); err != nil {
+					callErrors <- err
 					return
 				}
 
 				// Check result
-				expected := float64(id * 2) // predict doubles the value
-				if result["result"] != expected {
-					errors <- fmt.Errorf("unexpected result: got %v, want %v", result["result"], expected)
+				expectedPrediction := float64(inputValue * 2) // predict doubles the value
+				if prediction["result"] != expectedPrediction {
+					callErrors <- fmt.Errorf("unexpected result: got %v, want %v", prediction["result"], expectedPrediction)
 				}
 			}(i)
 		}
 
 		for i := 0; i < numRequests; i++ {
-			<-ready
+			<-callsReady
 		}
-		close(start)
+		close(startCalls)
 
 		// Wait for all requests to complete
-		wg.Wait()
-		close(errors)
+		calls.Wait()
+		close(callErrors)
 
 		// Check for errors
-		for err := range errors {
+		for err := range callErrors {
 			if err != nil {
 				t.Errorf("Request failed: %v", err)
 			}
@@ -139,7 +139,7 @@ func TestMultiplexedTransport(t *testing.T) {
 
 	t.Run("Large Payload", func(t *testing.T) {
 		// Start a test worker
-		cfg := WorkerConfig{
+		workerConfig := WorkerConfig{
 			ID:           "test-worker-large",
 			SocketPath:   "/tmp/test-multiplex-large.sock",
 			PythonExec:   "python3",
@@ -148,7 +148,7 @@ func TestMultiplexedTransport(t *testing.T) {
 		}
 
 		logger := NewLogger(LoggingConfig{Level: "error"})
-		worker := NewWorker(cfg, logger)
+		worker := NewWorker(workerConfig, logger)
 
 		ctx := context.Background()
 		if err := worker.Start(ctx); err != nil {
@@ -162,7 +162,7 @@ func TestMultiplexedTransport(t *testing.T) {
 		// Create multiplexed transport
 		transportConfig := TransportConfig{
 			Type:    "multiplexed",
-			Address: cfg.SocketPath,
+			Address: workerConfig.SocketPath,
 		}
 
 		transport, err := NewMultiplexedTransport(transportConfig, logger)
@@ -172,13 +172,13 @@ func TestMultiplexedTransport(t *testing.T) {
 		defer func() { _ = transport.Close() }()
 
 		// Create large payload
-		largeData := make([]byte, 1024*1024) // 1MB
-		for i := range largeData {
-			largeData[i] = byte(i % 256)
+		textPayload := make([]byte, 1024*1024) // 1MB
+		for i := range textPayload {
+			textPayload[i] = byte(i % 256)
 		}
 
-		req, err := protocol.NewRequest(0, "transform_text", map[string]interface{}{
-			"text": string(largeData),
+		request, err := protocol.NewRequest(0, "transform_text", map[string]interface{}{
+			"text": string(textPayload),
 		})
 		if err != nil {
 			t.Fatalf("Failed to create request: %v", err)
@@ -188,54 +188,54 @@ func TestMultiplexedTransport(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
-		resp, err := transport.Call(ctx, req)
+		response, err := transport.Call(ctx, request)
 		if err != nil {
 			t.Fatalf("Request failed: %v", err)
 		}
 
-		if !resp.OK {
-			t.Fatalf("Response not OK: %v", resp.Error())
+		if !response.OK {
+			t.Fatalf("Response not OK: %v", response.Error())
 		}
 	})
 }
 
-func newMultiplexedTransportWithRetry(t *testing.T, cfg TransportConfig, logger *Logger, timeout time.Duration) *MultiplexedTransport {
+func newMultiplexedTransportWithRetry(t *testing.T, transportConfig TransportConfig, logger *Logger, connectTimeout time.Duration) *MultiplexedTransport {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 	defer cancel()
 	for {
-		transport, err := NewMultiplexedTransport(cfg, logger)
+		transport, err := NewMultiplexedTransport(transportConfig, logger)
 		if err == nil {
 			return transport
 		}
 		if ctx.Err() != nil {
 			t.Fatalf("Failed to create transport: %v", err)
 		}
-		_ = sleepWithCtx(ctx, 10*time.Millisecond)
+		_ = waitForConnectRetry(ctx, 10*time.Millisecond)
 	}
 }
 
 func TestNewMultiplexedTransport_EmptyAddress(t *testing.T) {
-	cfg := TransportConfig{
+	transportConfig := TransportConfig{
 		Type:    "multiplexed",
 		Address: "",
 	}
 	logger := NewLogger(LoggingConfig{Level: "error"})
 
-	_, err := NewMultiplexedTransport(cfg, logger)
+	_, err := NewMultiplexedTransport(transportConfig, logger)
 	if err == nil {
 		t.Error("expected error for empty address")
 	}
 }
 
 func TestNewMultiplexedTransport_NonExistentSocket(t *testing.T) {
-	cfg := TransportConfig{
+	transportConfig := TransportConfig{
 		Type:    "multiplexed",
 		Address: "/tmp/nonexistent-multiplex-12345.sock",
 	}
 	logger := NewLogger(LoggingConfig{Level: "error"})
 
-	_, err := NewMultiplexedTransport(cfg, logger)
+	_, err := NewMultiplexedTransport(transportConfig, logger)
 	if err == nil {
 		t.Error("expected error for non-existent socket")
 	}
@@ -252,29 +252,29 @@ func TestMultiplexedTransport_CallAfterClose(t *testing.T) {
 	defer func() { _ = listener.Close() }()
 
 	go func() {
-		conn, err := listener.Accept()
+		serverConn, err := listener.Accept()
 		if err != nil {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)
-		_ = conn.Close()
+		_ = serverConn.Close()
 	}()
 
-	cfg := TransportConfig{
+	transportConfig := TransportConfig{
 		Type:    "multiplexed",
 		Address: socketPath,
 	}
 	logger := NewLogger(LoggingConfig{Level: "error"})
 
-	transport, err := NewMultiplexedTransport(cfg, logger)
+	transport, err := NewMultiplexedTransport(transportConfig, logger)
 	if err != nil {
 		t.Fatalf("failed to create transport: %v", err)
 	}
 
 	_ = transport.Close()
 
-	req, _ := protocol.NewRequest(1, "test", nil)
-	_, err = transport.Call(context.Background(), req)
+	request, _ := protocol.NewRequest(1, "test", nil)
+	_, err = transport.Call(context.Background(), request)
 	if err == nil {
 		t.Error("expected error when calling after close")
 	}
@@ -291,21 +291,21 @@ func TestMultiplexedTransport_IsHealthy(t *testing.T) {
 	defer func() { _ = listener.Close() }()
 
 	go func() {
-		conn, err := listener.Accept()
+		serverConn, err := listener.Accept()
 		if err != nil {
 			return
 		}
 		time.Sleep(200 * time.Millisecond)
-		_ = conn.Close()
+		_ = serverConn.Close()
 	}()
 
-	cfg := TransportConfig{
+	transportConfig := TransportConfig{
 		Type:    "multiplexed",
 		Address: socketPath,
 	}
 	logger := NewLogger(LoggingConfig{Level: "error"})
 
-	transport, err := NewMultiplexedTransport(cfg, logger)
+	transport, err := NewMultiplexedTransport(transportConfig, logger)
 	if err != nil {
 		t.Fatalf("failed to create transport: %v", err)
 	}
@@ -331,30 +331,30 @@ func TestMultiplexedTransport_ReadError(t *testing.T) {
 	}
 	defer func() { _ = listener.Close() }()
 
-	serverConn := make(chan net.Conn, 1)
+	acceptedConnCh := make(chan net.Conn, 1)
 	go func() {
-		conn, err := listener.Accept()
+		serverConn, err := listener.Accept()
 		if err != nil {
 			return
 		}
-		serverConn <- conn
+		acceptedConnCh <- serverConn
 	}()
 
-	cfg := TransportConfig{Type: "multiplexed", Address: socketPath}
+	transportConfig := TransportConfig{Type: "multiplexed", Address: socketPath}
 	logger := NewLogger(LoggingConfig{Level: "error"})
 
-	transport, err := NewMultiplexedTransport(cfg, logger)
+	transport, err := NewMultiplexedTransport(transportConfig, logger)
 	if err != nil {
 		t.Fatalf("failed to create transport: %v", err)
 	}
 
-	conn := <-serverConn
-	_ = conn.Close()
+	serverConn := <-acceptedConnCh
+	_ = serverConn.Close()
 
 	time.Sleep(50 * time.Millisecond)
 
-	req, _ := protocol.NewRequest(1, "test", nil)
-	_, err = transport.Call(context.Background(), req)
+	request, _ := protocol.NewRequest(1, "test", nil)
+	_, err = transport.Call(context.Background(), request)
 	if err == nil {
 		t.Error("expected error after server closed connection")
 	}
@@ -371,38 +371,38 @@ func TestMultiplexedTransport_DoubleClose(t *testing.T) {
 	defer func() { _ = listener.Close() }()
 
 	go func() {
-		conn, err := listener.Accept()
+		serverConn, err := listener.Accept()
 		if err != nil {
 			return
 		}
-		_ = conn.Close()
+		_ = serverConn.Close()
 	}()
 
-	cfg := TransportConfig{
+	transportConfig := TransportConfig{
 		Type:    "multiplexed",
 		Address: socketPath,
 	}
 	logger := NewLogger(LoggingConfig{Level: "error"})
 
-	transport, err := NewMultiplexedTransport(cfg, logger)
+	transport, err := NewMultiplexedTransport(transportConfig, logger)
 	if err != nil {
 		t.Fatalf("failed to create transport: %v", err)
 	}
 
-	err1 := transport.Close()
-	err2 := transport.Close()
+	firstCloseErr := transport.Close()
+	secondCloseErr := transport.Close()
 
-	if err1 != nil {
-		t.Errorf("first close should succeed: %v", err1)
+	if firstCloseErr != nil {
+		t.Errorf("first close should succeed: %v", firstCloseErr)
 	}
-	if err2 != nil {
-		t.Errorf("second close should succeed (no-op): %v", err2)
+	if secondCloseErr != nil {
+		t.Errorf("second close should succeed (no-op): %v", secondCloseErr)
 	}
 }
 
 func BenchmarkMultiplexedTransport(b *testing.B) {
 	// Start a test worker
-	cfg := WorkerConfig{
+	workerConfig := WorkerConfig{
 		ID:           "bench-worker",
 		SocketPath:   "/tmp/bench-multiplex.sock",
 		PythonExec:   "python3",
@@ -411,10 +411,10 @@ func BenchmarkMultiplexedTransport(b *testing.B) {
 	}
 
 	logger := NewLogger(LoggingConfig{Level: "error"})
-	worker := NewWorker(cfg, logger)
+	worker := NewWorker(workerConfig, logger)
 
-	ctx := context.Background()
-	if err := worker.Start(ctx); err != nil {
+	workerCtx := context.Background()
+	if err := worker.Start(workerCtx); err != nil {
 		b.Fatalf("Failed to start worker: %v", err)
 	}
 	defer func() { _ = worker.Stop() }()
@@ -425,7 +425,7 @@ func BenchmarkMultiplexedTransport(b *testing.B) {
 	// Create multiplexed transport
 	transportConfig := TransportConfig{
 		Type:    "multiplexed",
-		Address: cfg.SocketPath,
+		Address: workerConfig.SocketPath,
 	}
 
 	transport, err := NewMultiplexedTransport(transportConfig, logger)
@@ -435,7 +435,7 @@ func BenchmarkMultiplexedTransport(b *testing.B) {
 	defer func() { _ = transport.Close() }()
 
 	// Create request
-	req, _ := protocol.NewRequest(0, "predict", map[string]interface{}{
+	request, _ := protocol.NewRequest(0, "predict", map[string]interface{}{
 		"value": 42,
 	})
 
@@ -443,14 +443,14 @@ func BenchmarkMultiplexedTransport(b *testing.B) {
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
 			ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
-			resp, err := transport.Call(ctx, req)
+			response, err := transport.Call(ctx, request)
 			cancel()
 
 			if err != nil {
 				b.Errorf("Request failed: %v", err)
 			}
-			if resp != nil && !resp.OK {
-				b.Errorf("Response not OK: %v", resp.Error())
+			if response != nil && !response.OK {
+				b.Errorf("Response not OK: %v", response.Error())
 			}
 		}
 	})

@@ -8,24 +8,24 @@ import (
 
 // SocketManager manages Unix domain socket files
 type SocketManager struct {
-	dir         string
-	prefix      string
-	permissions os.FileMode
+	socketDir      string
+	filenamePrefix string
+	socketPerms    os.FileMode
 }
 
 // NewSocketManager creates a new socket manager
 func NewSocketManager(cfg SocketConfig) *SocketManager {
 	return &SocketManager{
-		dir:         cfg.Dir,
-		prefix:      cfg.Prefix,
-		permissions: os.FileMode(cfg.Permissions),
+		socketDir:      cfg.Dir,
+		filenamePrefix: cfg.Prefix,
+		socketPerms:    os.FileMode(cfg.Permissions),
 	}
 }
 
 // GenerateSocketPath generates a unique socket path for a worker
 func (sm *SocketManager) GenerateSocketPath(workerID string) string {
-	filename := fmt.Sprintf("%s-%s.sock", sm.prefix, workerID)
-	return filepath.Join(sm.dir, filename)
+	socketFilename := fmt.Sprintf("%s-%s.sock", sm.filenamePrefix, workerID)
+	return filepath.Join(sm.socketDir, socketFilename)
 }
 
 // CleanupSocket removes a socket file if it exists
@@ -49,27 +49,27 @@ func (sm *SocketManager) CleanupSocket(socketPath string) error {
 
 // CleanupAllSockets removes all socket files matching the prefix
 func (sm *SocketManager) CleanupAllSockets() error {
-	pattern := filepath.Join(sm.dir, fmt.Sprintf("%s-*.sock", sm.prefix))
+	socketPattern := filepath.Join(sm.socketDir, fmt.Sprintf("%s-*.sock", sm.filenamePrefix))
 
-	matches, err := filepath.Glob(pattern)
+	socketPaths, err := filepath.Glob(socketPattern)
 	if err != nil {
 		return fmt.Errorf("failed to glob socket files: %w", err)
 	}
 
-	var lastErr error
-	for _, socketPath := range matches {
+	var lastRemoveErr error
+	for _, socketPath := range socketPaths {
 		if err := os.Remove(socketPath); err != nil && !os.IsNotExist(err) {
-			lastErr = fmt.Errorf("failed to remove socket %s: %w", socketPath, err)
+			lastRemoveErr = fmt.Errorf("failed to remove socket %s: %w", socketPath, err)
 		}
 	}
 
-	return lastErr
+	return lastRemoveErr
 }
 
 // EnsureSocketDir ensures the socket directory exists with proper permissions
 func (sm *SocketManager) EnsureSocketDir() error {
 	// Create directory if it doesn't exist
-	if err := os.MkdirAll(sm.dir, 0755); err != nil {
+	if err := os.MkdirAll(sm.socketDir, 0755); err != nil {
 		return fmt.Errorf("failed to create socket directory: %w", err)
 	}
 
@@ -78,7 +78,7 @@ func (sm *SocketManager) EnsureSocketDir() error {
 
 // SetSocketPermissions sets the proper permissions on a socket file
 func (sm *SocketManager) SetSocketPermissions(socketPath string) error {
-	if err := os.Chmod(socketPath, sm.permissions); err != nil {
+	if err := os.Chmod(socketPath, sm.socketPerms); err != nil {
 		return fmt.Errorf("failed to set socket permissions: %w", err)
 	}
 	return nil

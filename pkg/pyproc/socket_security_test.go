@@ -9,60 +9,60 @@ import (
 )
 
 func TestDefaultSocketSecurityConfig(t *testing.T) {
-	cfg := DefaultSocketSecurityConfig()
+	securityConfig := DefaultSocketSecurityConfig()
 
 	// Check default permissions
-	if cfg.SocketPerms != 0600 {
-		t.Errorf("expected socket permissions 0600, got %o", cfg.SocketPerms)
+	if securityConfig.SocketPerms != 0600 {
+		t.Errorf("expected socket permissions 0600, got %o", securityConfig.SocketPerms)
 	}
 
-	if cfg.DirPerms != 0750 {
-		t.Errorf("expected directory permissions 0750, got %o", cfg.DirPerms)
+	if securityConfig.DirPerms != 0750 {
+		t.Errorf("expected directory permissions 0750, got %o", securityConfig.DirPerms)
 	}
 
 	// Check RequireSameUser is enabled by default
-	if !cfg.RequireSameUser {
+	if !securityConfig.RequireSameUser {
 		t.Error("expected RequireSameUser to be true by default")
 	}
 
 	// Check socket directory based on user privileges
-	expectedDir := filepath.Join(os.TempDir(), "pyproc")
+	expectedSocketDir := filepath.Join(os.TempDir(), "pyproc")
 	if os.Geteuid() == 0 {
-		expectedDir = "/run/pyproc"
+		expectedSocketDir = "/run/pyproc"
 	}
-	if cfg.SocketDir != expectedDir {
-		t.Errorf("expected socket directory %s, got %s", expectedDir, cfg.SocketDir)
+	if securityConfig.SocketDir != expectedSocketDir {
+		t.Errorf("expected socket directory %s, got %s", expectedSocketDir, securityConfig.SocketDir)
 	}
 }
 
 func TestSecureSocketPath(t *testing.T) {
 	// Create a temporary directory for testing
-	tmpDir := t.TempDir()
+	parentDir := t.TempDir()
 
-	cfg := SocketSecurityConfig{
-		SocketDir:   filepath.Join(tmpDir, "test-sockets"),
+	securityConfig := SocketSecurityConfig{
+		SocketDir:   filepath.Join(parentDir, "test-sockets"),
 		SocketPerms: 0600,
 		DirPerms:    0750,
 	}
 
 	socketName := "test.sock"
-	path, err := SecureSocketPath(cfg, socketName)
+	socketPath, err := SecureSocketPath(securityConfig, socketName)
 	if err != nil {
 		t.Fatalf("failed to create secure socket path: %v", err)
 	}
 
-	expectedPath := filepath.Join(cfg.SocketDir, socketName)
-	if path != expectedPath {
-		t.Errorf("expected path %s, got %s", expectedPath, path)
+	expectedPath := filepath.Join(securityConfig.SocketDir, socketName)
+	if socketPath != expectedPath {
+		t.Errorf("expected path %s, got %s", expectedPath, socketPath)
 	}
 
 	// Check that directory was created with correct permissions
-	info, err := os.Stat(cfg.SocketDir)
+	dirInfo, err := os.Stat(securityConfig.SocketDir)
 	if err != nil {
 		t.Fatalf("failed to stat socket directory: %v", err)
 	}
 
-	if !info.IsDir() {
+	if !dirInfo.IsDir() {
 		t.Error("expected socket path to be a directory")
 	}
 
@@ -71,33 +71,33 @@ func TestSecureSocketPath(t *testing.T) {
 }
 
 func TestSetSocketPermissions(t *testing.T) {
-	tmpDir := t.TempDir()
-	socketPath := filepath.Join(tmpDir, "test.sock")
+	socketDir := t.TempDir()
+	socketPath := filepath.Join(socketDir, "test.sock")
 
 	// Create a dummy file to represent the socket
-	file, err := os.Create(socketPath)
+	socketFile, err := os.Create(socketPath)
 	if err != nil {
 		t.Fatalf("failed to create test file: %v", err)
 	}
-	_ = file.Close()
+	_ = socketFile.Close()
 
 	// Set permissions
-	perms := os.FileMode(0600)
-	err = SetSocketPermissions(socketPath, perms)
+	socketPerms := os.FileMode(0600)
+	err = SetSocketPermissions(socketPath, socketPerms)
 	if err != nil {
 		t.Fatalf("failed to set socket permissions: %v", err)
 	}
 
 	// Verify permissions
-	info, err := os.Stat(socketPath)
+	socketInfo, err := os.Stat(socketPath)
 	if err != nil {
 		t.Fatalf("failed to stat socket file: %v", err)
 	}
 
 	// Check file permissions (may vary by platform)
-	actualPerms := info.Mode().Perm()
-	if actualPerms != perms {
-		t.Logf("warning: expected permissions %o, got %o (may vary by platform)", perms, actualPerms)
+	actualPerms := socketInfo.Mode().Perm()
+	if actualPerms != socketPerms {
+		t.Logf("warning: expected permissions %o, got %o (may vary by platform)", socketPerms, actualPerms)
 	}
 }
 
@@ -109,19 +109,19 @@ func TestVerifyPeerCredentials(t *testing.T) {
 
 func TestSecureListener(t *testing.T) {
 	requireUnixSocket(t)
-	tmpDir := t.TempDir()
+	socketDir := t.TempDir()
 
-	cfg := SocketSecurityConfig{
-		SocketDir:       tmpDir,
+	securityConfig := SocketSecurityConfig{
+		SocketDir:       socketDir,
 		SocketPerms:     0600,
 		DirPerms:        0750,
 		RequireSameUser: true,
 	}
 
-	socketPath := filepath.Join(tmpDir, "test.sock")
+	socketPath := filepath.Join(socketDir, "test.sock")
 
 	// Create secure listener
-	listener, err := NewSecureListener(socketPath, cfg)
+	listener, err := NewSecureListener(socketPath, securityConfig)
 	if err != nil {
 		t.Fatalf("failed to create secure listener: %v", err)
 	}
@@ -134,34 +134,34 @@ func TestSecureListener(t *testing.T) {
 
 	// Test that we can accept connections (in a goroutine)
 	go func() {
-		conn, err := listener.Accept()
+		serverConn, err := listener.Accept()
 		if err != nil {
 			// This is expected if no client connects
 			return
 		}
-		_ = conn.Close()
+		_ = serverConn.Close()
 	}()
 
 	// Give the listener time to start
 	time.Sleep(100 * time.Millisecond)
 
 	// Try to connect as a client
-	conn, err := net.Dial("unix", socketPath)
+	clientConn, err := net.Dial("unix", socketPath)
 	if err != nil {
 		t.Logf("warning: could not connect to socket (may be expected): %v", err)
 	} else {
-		_ = conn.Close()
+		_ = clientConn.Close()
 	}
 }
 
 func TestSocketSecurityWithAllowedUIDs(t *testing.T) {
-	cfg := SocketSecurityConfig{
+	securityConfig := SocketSecurityConfig{
 		AllowedUIDs:     []uint32{uint32(os.Geteuid())},
 		RequireSameUser: false,
 	}
 
 	// Mock connection with current UID should succeed
-	mockCreds := &PeerCredentials{
+	currentProcessCreds := &PeerCredentials{
 		UID: uint32(os.Geteuid()),
 		GID: uint32(os.Getegid()),
 		PID: int32(os.Getpid()),
@@ -169,31 +169,31 @@ func TestSocketSecurityWithAllowedUIDs(t *testing.T) {
 
 	// This would normally be tested with VerifyPeerCredentials
 	// but that requires a real Unix socket connection
-	_ = mockCreds
-	_ = cfg
+	_ = currentProcessCreds
+	_ = securityConfig
 
 	// Verify configuration is set correctly
-	if len(cfg.AllowedUIDs) != 1 {
+	if len(securityConfig.AllowedUIDs) != 1 {
 		t.Error("expected one allowed UID")
 	}
 
-	if cfg.AllowedUIDs[0] != uint32(os.Geteuid()) {
+	if securityConfig.AllowedUIDs[0] != uint32(os.Geteuid()) {
 		t.Error("allowed UID does not match current user")
 	}
 }
 
 func TestSocketSecurityWithAllowedGIDs(t *testing.T) {
-	cfg := SocketSecurityConfig{
+	securityConfig := SocketSecurityConfig{
 		AllowedGIDs:     []uint32{uint32(os.Getegid())},
 		RequireSameUser: false,
 	}
 
 	// Verify configuration is set correctly
-	if len(cfg.AllowedGIDs) != 1 {
+	if len(securityConfig.AllowedGIDs) != 1 {
 		t.Error("expected one allowed GID")
 	}
 
-	if cfg.AllowedGIDs[0] != uint32(os.Getegid()) {
+	if securityConfig.AllowedGIDs[0] != uint32(os.Getegid()) {
 		t.Error("allowed GID does not match current group")
 	}
 }

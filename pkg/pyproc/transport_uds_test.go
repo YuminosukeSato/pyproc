@@ -10,20 +10,20 @@ import (
 )
 
 func TestNewUDSTransport_EmptyAddress(t *testing.T) {
-	cfg := TransportConfig{
+	transportConfig := TransportConfig{
 		Type:    "uds",
 		Address: "",
 	}
 	logger := NewLogger(LoggingConfig{Level: "error"})
 
-	_, err := NewUDSTransport(cfg, logger)
+	_, err := NewUDSTransport(transportConfig, logger)
 	if err == nil {
 		t.Error("expected error for empty address")
 	}
 }
 
 func TestNewUDSTransport_InvalidCodec(t *testing.T) {
-	cfg := TransportConfig{
+	transportConfig := TransportConfig{
 		Type:    "uds",
 		Address: "/tmp/test.sock",
 		Options: map[string]interface{}{
@@ -32,20 +32,20 @@ func TestNewUDSTransport_InvalidCodec(t *testing.T) {
 	}
 	logger := NewLogger(LoggingConfig{Level: "error"})
 
-	_, err := NewUDSTransport(cfg, logger)
+	_, err := NewUDSTransport(transportConfig, logger)
 	if err == nil {
 		t.Error("expected error for invalid codec")
 	}
 }
 
 func TestNewUDSTransport_NonExistentSocket(t *testing.T) {
-	cfg := TransportConfig{
+	transportConfig := TransportConfig{
 		Type:    "uds",
 		Address: "/tmp/nonexistent-socket-12345.sock",
 	}
 	logger := NewLogger(LoggingConfig{Level: "error"})
 
-	_, err := NewUDSTransport(cfg, logger)
+	_, err := NewUDSTransport(transportConfig, logger)
 	if err == nil {
 		t.Error("expected error for non-existent socket")
 	}
@@ -62,28 +62,28 @@ func TestUDSTransport_CallAfterClose(t *testing.T) {
 	defer func() { _ = listener.Close() }()
 
 	go func() {
-		conn, err := listener.Accept()
+		serverConn, err := listener.Accept()
 		if err != nil {
 			return
 		}
-		_ = conn.Close()
+		_ = serverConn.Close()
 	}()
 
-	cfg := TransportConfig{
+	transportConfig := TransportConfig{
 		Type:    "uds",
 		Address: socketPath,
 	}
 	logger := NewLogger(LoggingConfig{Level: "error"})
 
-	transport, err := NewUDSTransport(cfg, logger)
+	transport, err := NewUDSTransport(transportConfig, logger)
 	if err != nil {
 		t.Fatalf("failed to create transport: %v", err)
 	}
 
 	_ = transport.Close()
 
-	req, _ := protocol.NewRequest(1, "test", nil)
-	_, err = transport.Call(context.Background(), req)
+	request, _ := protocol.NewRequest(1, "test", nil)
+	_, err = transport.Call(context.Background(), request)
 	if err == nil {
 		t.Error("expected error when calling after close")
 	}
@@ -100,21 +100,21 @@ func TestUDSTransport_Health(t *testing.T) {
 	defer func() { _ = listener.Close() }()
 
 	go func() {
-		conn, err := listener.Accept()
+		serverConn, err := listener.Accept()
 		if err != nil {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)
-		_ = conn.Close()
+		_ = serverConn.Close()
 	}()
 
-	cfg := TransportConfig{
+	transportConfig := TransportConfig{
 		Type:    "uds",
 		Address: socketPath,
 	}
 	logger := NewLogger(LoggingConfig{Level: "error"})
 
-	transport, err := NewUDSTransport(cfg, logger)
+	transport, err := NewUDSTransport(transportConfig, logger)
 	if err != nil {
 		t.Fatalf("failed to create transport: %v", err)
 	}
@@ -138,18 +138,18 @@ func TestUDSTransport_Reconnect(t *testing.T) {
 
 	go func() {
 		for {
-			conn, err := listener.Accept()
+			serverConn, err := listener.Accept()
 			if err != nil {
 				return
 			}
-			_ = conn.Close()
+			_ = serverConn.Close()
 		}
 	}()
 
-	cfg := TransportConfig{Type: "uds", Address: socketPath}
+	transportConfig := TransportConfig{Type: "uds", Address: socketPath}
 	logger := NewLogger(LoggingConfig{Level: "error"})
 
-	transport, err := NewUDSTransport(cfg, logger)
+	transport, err := NewUDSTransport(transportConfig, logger)
 	if err != nil {
 		t.Fatalf("failed to create transport: %v", err)
 	}
@@ -157,8 +157,8 @@ func TestUDSTransport_Reconnect(t *testing.T) {
 
 	transport.healthy = false
 
-	req, _ := protocol.NewRequest(1, "test", nil)
-	_, _ = transport.Call(context.Background(), req)
+	request, _ := protocol.NewRequest(1, "test", nil)
+	_, _ = transport.Call(context.Background(), request)
 }
 
 func TestUDSTransport_ReconnectFail(t *testing.T) {
@@ -171,17 +171,17 @@ func TestUDSTransport_ReconnectFail(t *testing.T) {
 	}
 
 	go func() {
-		conn, err := listener.Accept()
+		serverConn, err := listener.Accept()
 		if err != nil {
 			return
 		}
-		_ = conn.Close()
+		_ = serverConn.Close()
 	}()
 
-	cfg := TransportConfig{Type: "uds", Address: socketPath}
+	transportConfig := TransportConfig{Type: "uds", Address: socketPath}
 	logger := NewLogger(LoggingConfig{Level: "error"})
 
-	transport, err := NewUDSTransport(cfg, logger)
+	transport, err := NewUDSTransport(transportConfig, logger)
 	if err != nil {
 		t.Fatalf("failed to create transport: %v", err)
 	}
@@ -190,8 +190,8 @@ func TestUDSTransport_ReconnectFail(t *testing.T) {
 	_ = listener.Close()
 	transport.healthy = false
 
-	req, _ := protocol.NewRequest(1, "test", nil)
-	_, err = transport.Call(context.Background(), req)
+	request, _ := protocol.NewRequest(1, "test", nil)
+	_, err = transport.Call(context.Background(), request)
 	if err == nil {
 		t.Error("expected reconnect error")
 	}
@@ -207,15 +207,15 @@ func TestUDSTransport_PingFail(t *testing.T) {
 	}
 
 	go func() {
-		conn, err := listener.Accept()
+		serverConn, err := listener.Accept()
 		if err != nil {
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
-		_ = conn.Close()
+		_ = serverConn.Close()
 	}()
 
-	cfg := TransportConfig{
+	transportConfig := TransportConfig{
 		Type:    "uds",
 		Address: socketPath,
 		Options: map[string]interface{}{
@@ -224,7 +224,7 @@ func TestUDSTransport_PingFail(t *testing.T) {
 	}
 	logger := NewLogger(LoggingConfig{Level: "error"})
 
-	transport, err := NewUDSTransport(cfg, logger)
+	transport, err := NewUDSTransport(transportConfig, logger)
 	if err != nil {
 		t.Fatalf("failed to create transport: %v", err)
 	}
@@ -249,32 +249,32 @@ func TestUDSTransport_DoubleClose(t *testing.T) {
 	defer func() { _ = listener.Close() }()
 
 	go func() {
-		conn, err := listener.Accept()
+		serverConn, err := listener.Accept()
 		if err != nil {
 			return
 		}
-		_ = conn.Close()
+		_ = serverConn.Close()
 	}()
 
-	cfg := TransportConfig{
+	transportConfig := TransportConfig{
 		Type:    "uds",
 		Address: socketPath,
 	}
 	logger := NewLogger(LoggingConfig{Level: "error"})
 
-	transport, err := NewUDSTransport(cfg, logger)
+	transport, err := NewUDSTransport(transportConfig, logger)
 	if err != nil {
 		t.Fatalf("failed to create transport: %v", err)
 	}
 
-	err1 := transport.Close()
-	err2 := transport.Close()
+	firstCloseErr := transport.Close()
+	secondCloseErr := transport.Close()
 
-	if err1 != nil {
-		t.Errorf("first close should succeed: %v", err1)
+	if firstCloseErr != nil {
+		t.Errorf("first close should succeed: %v", firstCloseErr)
 	}
-	if err2 != nil {
-		t.Errorf("second close should succeed (no-op): %v", err2)
+	if secondCloseErr != nil {
+		t.Errorf("second close should succeed (no-op): %v", secondCloseErr)
 	}
 }
 
