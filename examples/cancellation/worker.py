@@ -23,82 +23,82 @@ cleanup_lock = threading.Lock()
 def slow_operation(req, cancel_event=None):
     """
     A slow operation that can be cancelled.
-    
+
     Args:
         req: Dict with 'duration' key (in seconds)
         cancel_event: Threading event that signals cancellation
-    
+
     Returns:
         Dict with result
     """
-    duration = req.get("duration", 1.0)
+    duration_seconds = req.get("duration", 1.0)
     operation_id = req.get("id", 0)
-    
+
     if cancel_event is None:
         # No cancellation support, just sleep
-        time.sleep(duration)
+        time.sleep(duration_seconds)
         return {"completed": True, "id": operation_id}
-    
+
     # Use CancellableOperation helper
-    with CancellableOperation(cancel_event, check_interval=10) as op:
+    with CancellableOperation(cancel_event, check_interval=10) as operation:
         # Simulate work with periodic cancellation checks
-        steps = int(duration * 100)  # 10ms per step
-        for i in range(steps):
-            op.check()  # Check for cancellation
+        step_count = int(duration_seconds * 100)  # 10ms per step
+        for step_index in range(step_count):
+            operation.check()  # Check for cancellation
             time.sleep(0.01)  # Do some work
-            
+
             # Simulate some processing
-            if i % 10 == 0:
-                print(f"Operation {operation_id}: Step {i}/{steps}")
-    
-    return {"completed": True, "id": operation_id, "duration": duration}
+            if step_index % 10 == 0:
+                print(f"Operation {operation_id}: Step {step_index}/{step_count}")
+
+    return {"completed": True, "id": operation_id, "duration": duration_seconds}
 
 
 @expose
 def operation_with_cleanup(req, cancel_event=None):
     """
     An operation that performs cleanup on cancellation.
-    
+
     Args:
         req: Dict with 'duration' and 'with_cleanup' keys
         cancel_event: Threading event that signals cancellation
-    
+
     Returns:
         Dict with result
     """
     global cleanup_performed
-    
-    duration = req.get("duration", 1.0)
-    needs_cleanup = req.get("with_cleanup", False)
-    
+
+    duration_seconds = req.get("duration", 1.0)
+    cleanup_requested = req.get("with_cleanup", False)
+
     # Reset cleanup flag
     with cleanup_lock:
         cleanup_performed = False
-    
+
     try:
         if cancel_event is None:
-            time.sleep(duration)
+            time.sleep(duration_seconds)
         else:
             # Simulate work with cancellation checking
-            steps = int(duration * 100)
-            for i in range(steps):
+            step_count = int(duration_seconds * 100)
+            for _ in range(step_count):
                 if cancel_event.is_set():
                     raise CancellationError(0, "Operation cancelled")
                 time.sleep(0.01)
-        
+
         return {"completed": True, "cleanup_needed": False}
-        
+
     except CancellationError:
         # Perform cleanup on cancellation
-        if needs_cleanup:
+        if cleanup_requested:
             with cleanup_lock:
                 cleanup_performed = True
                 print("Cleanup performed after cancellation")
         raise
-        
+
     finally:
         # Always cleanup resources
-        if needs_cleanup and not cleanup_performed:
+        if cleanup_requested and not cleanup_performed:
             with cleanup_lock:
                 cleanup_performed = True
                 print("Cleanup performed in finally block")
@@ -108,12 +108,12 @@ def operation_with_cleanup(req, cancel_event=None):
 def check_cleanup(req):
     """
     Check if cleanup was performed.
-    
+
     Returns:
         Dict with cleanup status
     """
     global cleanup_performed
-    
+
     with cleanup_lock:
         return {"cleanup_done": cleanup_performed}
 
@@ -122,56 +122,60 @@ def check_cleanup(req):
 def cancellable_compute(req, cancel_event=None):
     """
     A CPU-intensive computation that can be cancelled.
-    
+
     Args:
         req: Dict with 'iterations' key
         cancel_event: Threading event that signals cancellation
-    
+
     Returns:
         Dict with computation result
     """
-    iterations = req.get("iterations", 1000000)
-    
-    result = 0
-    check_interval = max(1, iterations // 100)  # Check 100 times
-    
-    for i in range(iterations):
+    iteration_count = req.get("iterations", 1000000)
+
+    sum_of_squares = 0
+    iterations_per_check = max(1, iteration_count // 100)  # Check 100 times
+
+    for iteration in range(iteration_count):
         # Periodic cancellation check
-        if cancel_event and i % check_interval == 0:
+        if cancel_event and iteration % iterations_per_check == 0:
             if cancel_event.is_set():
-                return {"completed": False, "partial_result": result, "iterations_done": i}
-        
+                return {
+                    "completed": False,
+                    "partial_result": sum_of_squares,
+                    "iterations_done": iteration,
+                }
+
         # Simulate computation
-        result += i * i
-    
-    return {"completed": True, "result": result, "iterations": iterations}
+        sum_of_squares += iteration * iteration
+
+    return {"completed": True, "result": sum_of_squares, "iterations": iteration_count}
 
 
 @expose
 def io_bound_operation(req, cancel_event=None):
     """
     An I/O-bound operation that respects cancellation.
-    
+
     Args:
         req: Dict with 'chunks' key
         cancel_event: Threading event that signals cancellation
-    
+
     Returns:
         Dict with processing result
     """
-    chunks = req.get("chunks", 10)
-    processed = []
-    
-    for i in range(chunks):
+    chunk_count = req.get("chunks", 10)
+    processed_chunks = []
+
+    for chunk_index in range(chunk_count):
         # Check for cancellation before each I/O operation
         if cancel_event and cancel_event.is_set():
-            return {"completed": False, "processed": processed}
-        
+            return {"completed": False, "processed": processed_chunks}
+
         # Simulate I/O operation
         time.sleep(0.1)
-        processed.append(f"chunk_{i}")
-    
-    return {"completed": True, "processed": processed, "count": len(processed)}
+        processed_chunks.append(f"chunk_{chunk_index}")
+
+    return {"completed": True, "processed": processed_chunks, "count": len(processed_chunks)}
 
 
 if __name__ == "__main__":
@@ -179,5 +183,5 @@ if __name__ == "__main__":
     socket_path = None
     if len(sys.argv) > 1:
         socket_path = sys.argv[1]
-    
+
     run_worker(socket_path)

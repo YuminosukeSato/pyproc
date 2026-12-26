@@ -9,7 +9,7 @@ import (
 )
 
 func TestNewTransport(t *testing.T) {
-	tests := []struct {
+	transportCases := []struct {
 		name    string
 		config  TransportConfig
 		wantErr bool
@@ -58,11 +58,11 @@ func TestNewTransport(t *testing.T) {
 
 	logger := NewLogger(LoggingConfig{Level: "error", Format: "text"})
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := NewTransport(tt.config, logger)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("NewTransport() error = %v, wantErr %v", err, tt.wantErr)
+	for _, testCase := range transportCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			_, err := NewTransport(testCase.config, logger)
+			if (err != nil) != testCase.wantErr {
+				t.Errorf("NewTransport() error = %v, wantErr %v", err, testCase.wantErr)
 			}
 		})
 	}
@@ -118,22 +118,22 @@ func TestTransportPool(t *testing.T) {
 
 		// Test Call with healthy transports
 		ctx := context.Background()
-		req, _ := protocol.NewRequest(1, "test", nil)
-		resp, err := pool.Call(ctx, req)
+		request, _ := protocol.NewRequest(1, "test", nil)
+		response, err := pool.Call(ctx, request)
 		if err != nil {
 			t.Errorf("Call failed: %v", err)
 		}
-		if resp == nil || !resp.OK {
+		if response == nil || !response.OK {
 			t.Error("Expected successful response")
 		}
 
 		// Test Health check
-		healthy, total := pool.Health()
-		if total != 3 {
-			t.Errorf("Expected 3 total transports, got %d", total)
+		healthyCount, totalCount := pool.Health()
+		if totalCount != 3 {
+			t.Errorf("Expected 3 total transports, got %d", totalCount)
 		}
-		if healthy != 2 {
-			t.Errorf("Expected 2 healthy transports, got %d", healthy)
+		if healthyCount != 2 {
+			t.Errorf("Expected 2 healthy transports, got %d", healthyCount)
 		}
 
 		// Test Close
@@ -148,8 +148,8 @@ func TestTransportPool(t *testing.T) {
 			&MockTransport{healthy: false},
 			&MockTransport{healthy: true},
 		} {
-			if mock, ok := transport.(*MockTransport); ok {
-				if mock.closed {
+			if mockTransport, ok := transport.(*MockTransport); ok {
+				if mockTransport.closed {
 					t.Error("Expected transport to be closed")
 				}
 			}
@@ -166,35 +166,35 @@ func TestTransportPool(t *testing.T) {
 		}
 
 		ctx := context.Background()
-		req, _ := protocol.NewRequest(1, "test", nil)
-		_, err := pool.Call(ctx, req)
+		request, _ := protocol.NewRequest(1, "test", nil)
+		_, err := pool.Call(ctx, request)
 		if err == nil {
 			t.Error("Expected error when all transports are unhealthy")
 		}
 	})
 
 	t.Run("Round-robin selection", func(t *testing.T) {
-		callCounts := make([]int, 3)
+		callsByTransport := make([]int, 3)
 		pool := &TransportPool{
 			transports: []Transport{
 				&MockTransport{
 					healthy: true,
 					callFunc: func(_ context.Context, _ *protocol.Request) (*protocol.Response, error) {
-						callCounts[0]++
+						callsByTransport[0]++
 						return &protocol.Response{OK: true}, nil
 					},
 				},
 				&MockTransport{
 					healthy: true,
 					callFunc: func(_ context.Context, _ *protocol.Request) (*protocol.Response, error) {
-						callCounts[1]++
+						callsByTransport[1]++
 						return &protocol.Response{OK: true}, nil
 					},
 				},
 				&MockTransport{
 					healthy: true,
 					callFunc: func(_ context.Context, _ *protocol.Request) (*protocol.Response, error) {
-						callCounts[2]++
+						callsByTransport[2]++
 						return &protocol.Response{OK: true}, nil
 					},
 				},
@@ -205,17 +205,17 @@ func TestTransportPool(t *testing.T) {
 		ctx := context.Background()
 		// Make 9 calls
 		for i := 0; i < 9; i++ {
-			req, _ := protocol.NewRequest(uint64(i), "test", nil)
-			_, err := pool.Call(ctx, req)
+			request, _ := protocol.NewRequest(uint64(i), "test", nil)
+			_, err := pool.Call(ctx, request)
 			if err != nil {
 				t.Errorf("Call %d failed: %v", i, err)
 			}
 		}
 
 		// Each transport should have been called 3 times
-		for i, count := range callCounts {
-			if count != 3 {
-				t.Errorf("Transport %d called %d times, expected 3", i, count)
+		for transportIndex, callCount := range callsByTransport {
+			if callCount != 3 {
+				t.Errorf("Transport %d called %d times, expected 3", transportIndex, callCount)
 			}
 		}
 	})
@@ -223,19 +223,19 @@ func TestTransportPool(t *testing.T) {
 
 func TestPoolWithTransport(t *testing.T) {
 	t.Run("Invalid workers count", func(t *testing.T) {
-		opts := PoolOptions{
+		poolOptions := PoolOptions{
 			Config: PoolConfig{
 				Workers: 0,
 			},
 		}
-		_, err := NewPoolWithTransport(opts, nil)
+		_, err := NewPoolWithTransport(poolOptions, nil)
 		if err == nil {
 			t.Error("Expected error for zero workers")
 		}
 	})
 
 	t.Run("Default values", func(t *testing.T) {
-		opts := PoolOptions{
+		poolOptions := PoolOptions{
 			Config: PoolConfig{
 				Workers: 2,
 			},
@@ -246,7 +246,7 @@ func TestPoolWithTransport(t *testing.T) {
 			},
 		}
 
-		pool, err := NewPoolWithTransport(opts, nil)
+		pool, err := NewPoolWithTransport(poolOptions, nil)
 		if err != nil {
 			t.Fatalf("Failed to create pool: %v", err)
 		}

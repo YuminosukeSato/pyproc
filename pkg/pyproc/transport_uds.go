@@ -13,15 +13,15 @@ import (
 
 // UDSTransport implements Transport using Unix Domain Sockets
 type UDSTransport struct {
-	config   TransportConfig
-	logger   *Logger
-	conn     net.Conn
-	framer   *framing.Framer
-	codec    Codec
-	mu       sync.Mutex
-	closed   bool
-	healthy  bool
-	lastUsed time.Time
+	config     TransportConfig
+	logger     *Logger
+	conn       net.Conn
+	framer     *framing.Framer
+	codec      Codec
+	connMu     sync.Mutex
+	closed     bool
+	healthy    bool
+	lastUsedAt time.Time
 }
 
 // NewUDSTransport creates a new UDS transport
@@ -32,8 +32,8 @@ func NewUDSTransport(config TransportConfig, logger *Logger) (*UDSTransport, err
 
 	// Create codec (default to JSON)
 	codecType := CodecJSON
-	if codecTypeStr, ok := config.Options["codec"].(string); ok {
-		codecType = CodecType(codecTypeStr)
+	if configuredCodec, ok := config.Options["codec"].(string); ok {
+		codecType = CodecType(configuredCodec)
 	}
 
 	codec, err := NewCodec(codecType)
@@ -58,20 +58,20 @@ func NewUDSTransport(config TransportConfig, logger *Logger) (*UDSTransport, err
 
 // connect establishes the UDS connection
 func (t *UDSTransport) connect() error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	t.connMu.Lock()
+	defer t.connMu.Unlock()
 
 	if t.conn != nil {
 		_ = t.conn.Close()
 	}
 
 	// Connect with timeout
-	timeout := 5 * time.Second
-	if timeoutVal, ok := t.config.Options["timeout"].(time.Duration); ok {
-		timeout = timeoutVal
+	dialTimeout := 5 * time.Second
+	if configuredDialTimeout, ok := t.config.Options["timeout"].(time.Duration); ok {
+		dialTimeout = configuredDialTimeout
 	}
 
-	conn, err := net.DialTimeout("unix", t.config.Address, timeout)
+	conn, err := net.DialTimeout("unix", t.config.Address, dialTimeout)
 	if err != nil {
 		return fmt.Errorf("failed to connect to %s: %w", t.config.Address, err)
 	}
@@ -82,7 +82,7 @@ func (t *UDSTransport) connect() error {
 	t.conn = conn
 	t.framer = framing.NewFramer(conn)
 	t.healthy = true
-	t.lastUsed = time.Now()
+	t.lastUsedAt = time.Now()
 
 	t.logger.Debug("UDS transport connected", "address", t.config.Address)
 	return nil
@@ -90,11 +90,11 @@ func (t *UDSTransport) connect() error {
 
 // verifyPeer runs the optional "verify_peer" check and closes conn if it fails.
 func (t *UDSTransport) verifyPeer(conn net.Conn) error {
-	verify, ok := t.config.Options["verify_peer"].(func(net.Conn) error)
+	peerVerifier, ok := t.config.Options["verify_peer"].(func(net.Conn) error)
 	if !ok {
 		return nil
 	}
-	if err := verify(conn); err != nil {
+	if err := peerVerifier(conn); err != nil {
 		_ = conn.Close()
 		return err
 	}
@@ -103,8 +103,8 @@ func (t *UDSTransport) verifyPeer(conn net.Conn) error {
 
 // Call sends a request and receives a response
 func (t *UDSTransport) Call(ctx context.Context, req *protocol.Request) (*protocol.Response, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	t.connMu.Lock()
+	defer t.connMu.Unlock()
 
 	if t.closed {
 		return nil, fmt.Errorf("transport is closed")
@@ -112,7 +112,7 @@ func (t *UDSTransport) Call(ctx context.Context, req *protocol.Request) (*protoc
 
 	// Check connection health
 	if !t.healthy || t.conn == nil {
-		if err := t.reconnect(); err != nil {
+		if err := t.reconnectLocked(); err != nil {
 			return nil, fmt.Errorf("failed to reconnect: %w", err)
 		}
 	}
@@ -126,47 +126,47 @@ func (t *UDSTransport) Call(ctx context.Context, req *protocol.Request) (*protoc
 	}
 
 	// Send request
-	reqData, err := req.Marshal()
+	encodedRequest, err := req.Marshal()
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	if err := t.framer.WriteMessage(reqData); err != nil {
+	if err := t.framer.WriteMessage(encodedRequest); err != nil {
 		t.healthy = false
 		return nil, fmt.Errorf("failed to write request: %w", err)
 	}
 
 	// Read response
-	respData, err := t.framer.ReadMessage()
+	encodedResponse, err := t.framer.ReadMessage()
 	if err != nil {
 		t.healthy = false
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
 
 	// Unmarshal response
-	var resp protocol.Response
-	if err := resp.Unmarshal(respData); err != nil {
+	var response protocol.Response
+	if err := response.Unmarshal(encodedResponse); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal response: %w", err)
 	}
 
-	t.lastUsed = time.Now()
-	return &resp, nil
+	t.lastUsedAt = time.Now()
+	return &response, nil
 }
 
-// reconnect attempts to reconnect the transport
-func (t *UDSTransport) reconnect() error {
+// reconnectLocked reopens the worker socket while the caller holds connMu.
+func (t *UDSTransport) reconnectLocked() error {
 	if t.conn != nil {
 		_ = t.conn.Close()
 		t.conn = nil
 	}
 
 	// Reconnect with timeout
-	timeout := 5 * time.Second
-	if timeoutVal, ok := t.config.Options["timeout"].(time.Duration); ok {
-		timeout = timeoutVal
+	dialTimeout := 5 * time.Second
+	if configuredDialTimeout, ok := t.config.Options["timeout"].(time.Duration); ok {
+		dialTimeout = configuredDialTimeout
 	}
 
-	conn, err := net.DialTimeout("unix", t.config.Address, timeout)
+	conn, err := net.DialTimeout("unix", t.config.Address, dialTimeout)
 	if err != nil {
 		return fmt.Errorf("failed to reconnect to %s: %w", t.config.Address, err)
 	}
@@ -177,7 +177,7 @@ func (t *UDSTransport) reconnect() error {
 	t.conn = conn
 	t.framer = framing.NewFramer(conn)
 	t.healthy = true
-	t.lastUsed = time.Now()
+	t.lastUsedAt = time.Now()
 
 	t.logger.Debug("UDS transport reconnected", "address", t.config.Address)
 	return nil
@@ -185,8 +185,8 @@ func (t *UDSTransport) reconnect() error {
 
 // Close closes the transport connection
 func (t *UDSTransport) Close() error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	t.connMu.Lock()
+	defer t.connMu.Unlock()
 
 	if t.closed {
 		return nil
@@ -206,8 +206,8 @@ func (t *UDSTransport) Close() error {
 
 // IsHealthy checks if the transport is healthy
 func (t *UDSTransport) IsHealthy() bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	t.connMu.Lock()
+	defer t.connMu.Unlock()
 
 	if t.closed || t.conn == nil {
 		return false
@@ -215,13 +215,13 @@ func (t *UDSTransport) IsHealthy() bool {
 
 	// Check if connection has been idle too long
 	idleTimeout := 30 * time.Second
-	if idleVal, ok := t.config.Options["idle_timeout"].(time.Duration); ok {
-		idleTimeout = idleVal
+	if configuredIdleTimeout, ok := t.config.Options["idle_timeout"].(time.Duration); ok {
+		idleTimeout = configuredIdleTimeout
 	}
 
-	if time.Since(t.lastUsed) > idleTimeout {
+	if time.Since(t.lastUsedAt) > idleTimeout {
 		// Try a simple ping to verify connection
-		if err := t.ping(); err != nil {
+		if err := t.pingLocked(); err != nil {
 			t.healthy = false
 			return false
 		}
@@ -230,14 +230,14 @@ func (t *UDSTransport) IsHealthy() bool {
 	return t.healthy
 }
 
-// ping sends a health check request
-func (t *UDSTransport) ping() error {
-	req, err := protocol.NewRequest(0, "health", nil)
+// pingLocked sends a health check request while the caller holds connMu.
+func (t *UDSTransport) pingLocked() error {
+	healthRequest, err := protocol.NewRequest(0, "health", nil)
 	if err != nil {
 		return err
 	}
 
-	reqData, err := req.Marshal()
+	encodedHealthRequest, err := healthRequest.Marshal()
 	if err != nil {
 		return err
 	}
@@ -246,7 +246,7 @@ func (t *UDSTransport) ping() error {
 	_ = t.conn.SetDeadline(time.Now().Add(1 * time.Second))
 	defer func() { _ = t.conn.SetDeadline(time.Time{}) }()
 
-	if err := t.framer.WriteMessage(reqData); err != nil {
+	if err := t.framer.WriteMessage(encodedHealthRequest); err != nil {
 		return err
 	}
 

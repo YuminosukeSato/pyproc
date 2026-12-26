@@ -32,7 +32,7 @@ func main() {
 	socketPath := "/tmp/pyproc-example.sock"
 
 	// Create worker configuration
-	cfg := pyproc.WorkerConfig{
+	workerConfig := pyproc.WorkerConfig{
 		ID:           "example-worker",
 		SocketPath:   socketPath,
 		PythonExec:   "python3",
@@ -42,7 +42,7 @@ func main() {
 
 	// Create and start worker
 	ctx := context.Background()
-	worker := pyproc.NewWorker(cfg, logger)
+	worker := pyproc.NewWorker(workerConfig, logger)
 
 	fmt.Println("Starting Python worker...")
 	if err := worker.Start(ctx); err != nil {
@@ -56,13 +56,13 @@ func main() {
 	fmt.Printf("Worker started (PID: %d)\n\n", worker.GetPID())
 
 	// Connect to the worker
-	conn, err := pyproc.ConnectToWorker(socketPath, 5*time.Second)
+	workerConn, err := pyproc.ConnectToWorker(socketPath, 5*time.Second)
 	if err != nil {
 		log.Fatalf("Failed to connect to worker: %v", err)
 	}
-	defer func() { _ = conn.Close() }()
+	defer func() { _ = workerConn.Close() }()
 
-	framer := framing.NewFramer(conn)
+	framer := framing.NewFramer(workerConn)
 
 	// Example 1: Simple prediction
 	fmt.Println("=== Example 1: Simple Prediction ===")
@@ -101,7 +101,7 @@ func main() {
 }
 
 func callPredict(framer *framing.Framer, value int) error {
-	req, err := protocol.NewRequest(1, "predict", map[string]interface{}{
+	request, err := protocol.NewRequest(1, "predict", map[string]interface{}{
 		"value": value,
 	})
 	if err != nil {
@@ -109,39 +109,39 @@ func callPredict(framer *framing.Framer, value int) error {
 	}
 
 	// Send request
-	reqData, _ := req.Marshal()
-	if err := framer.WriteMessage(reqData); err != nil {
+	encodedRequest, _ := request.Marshal()
+	if err := framer.WriteMessage(encodedRequest); err != nil {
 		return err
 	}
 
 	// Read response
-	respData, err := framer.ReadMessage()
+	encodedResponse, err := framer.ReadMessage()
 	if err != nil {
 		return err
 	}
 
-	var resp protocol.Response
-	if err := resp.Unmarshal(respData); err != nil {
+	var response protocol.Response
+	if err := response.Unmarshal(encodedResponse); err != nil {
 		return err
 	}
 
-	if !resp.OK {
-		return fmt.Errorf("error from Python: %s", resp.ErrorMsg)
+	if !response.OK {
+		return fmt.Errorf("error from Python: %s", response.ErrorMsg)
 	}
 
-	var result map[string]interface{}
-	if err := resp.UnmarshalBody(&result); err != nil {
+	var prediction map[string]interface{}
+	if err := response.UnmarshalBody(&prediction); err != nil {
 		return err
 	}
 
 	fmt.Printf("Input: %d\n", value)
 	fmt.Printf("Result: %.0f (model: %s, confidence: %.2f)\n",
-		result["result"], result["model"], result["confidence"])
+		prediction["result"], prediction["model"], prediction["confidence"])
 	return nil
 }
 
 func callBatchProcess(framer *framing.Framer, values []int) error {
-	req, err := protocol.NewRequest(2, "process_batch", map[string]interface{}{
+	request, err := protocol.NewRequest(2, "process_batch", map[string]interface{}{
 		"values": values,
 	})
 	if err != nil {
@@ -149,39 +149,39 @@ func callBatchProcess(framer *framing.Framer, values []int) error {
 	}
 
 	// Send request
-	reqData, _ := req.Marshal()
-	if err := framer.WriteMessage(reqData); err != nil {
+	encodedRequest, _ := request.Marshal()
+	if err := framer.WriteMessage(encodedRequest); err != nil {
 		return err
 	}
 
 	// Read response
-	respData, err := framer.ReadMessage()
+	encodedResponse, err := framer.ReadMessage()
 	if err != nil {
 		return err
 	}
 
-	var resp protocol.Response
-	if err := resp.Unmarshal(respData); err != nil {
+	var response protocol.Response
+	if err := response.Unmarshal(encodedResponse); err != nil {
 		return err
 	}
 
-	if !resp.OK {
-		return fmt.Errorf("error from Python: %s", resp.ErrorMsg)
+	if !response.OK {
+		return fmt.Errorf("error from Python: %s", response.ErrorMsg)
 	}
 
-	var result map[string]interface{}
-	if err := resp.UnmarshalBody(&result); err != nil {
+	var batchResult map[string]interface{}
+	if err := response.UnmarshalBody(&batchResult); err != nil {
 		return err
 	}
 
 	fmt.Printf("Input values: %v\n", values)
-	fmt.Printf("Processed results: %v\n", result["results"])
-	fmt.Printf("Count: %.0f, Sum: %.0f\n", result["count"], result["sum"])
+	fmt.Printf("Processed results: %v\n", batchResult["results"])
+	fmt.Printf("Count: %.0f, Sum: %.0f\n", batchResult["count"], batchResult["sum"])
 	return nil
 }
 
 func callTextTransform(framer *framing.Framer, text, operation string) error {
-	req, err := protocol.NewRequest(3, "transform_text", map[string]interface{}{
+	request, err := protocol.NewRequest(3, "transform_text", map[string]interface{}{
 		"text":      text,
 		"operation": operation,
 	})
@@ -190,39 +190,39 @@ func callTextTransform(framer *framing.Framer, text, operation string) error {
 	}
 
 	// Send request
-	reqData, _ := req.Marshal()
-	if err := framer.WriteMessage(reqData); err != nil {
+	encodedRequest, _ := request.Marshal()
+	if err := framer.WriteMessage(encodedRequest); err != nil {
 		return err
 	}
 
 	// Read response
-	respData, err := framer.ReadMessage()
+	encodedResponse, err := framer.ReadMessage()
 	if err != nil {
 		return err
 	}
 
-	var resp protocol.Response
-	if err := resp.Unmarshal(respData); err != nil {
+	var response protocol.Response
+	if err := response.Unmarshal(encodedResponse); err != nil {
 		return err
 	}
 
-	if !resp.OK {
-		return fmt.Errorf("error from Python: %s", resp.ErrorMsg)
+	if !response.OK {
+		return fmt.Errorf("error from Python: %s", response.ErrorMsg)
 	}
 
-	var result map[string]interface{}
-	if err := resp.UnmarshalBody(&result); err != nil {
+	var transformedText map[string]interface{}
+	if err := response.UnmarshalBody(&transformedText); err != nil {
 		return err
 	}
 
 	fmt.Printf("Operation: %s\n", operation)
-	fmt.Printf("Original: %s\n", result["original"])
-	fmt.Printf("Transformed: %s\n", result["transformed"])
+	fmt.Printf("Original: %s\n", transformedText["original"])
+	fmt.Printf("Transformed: %s\n", transformedText["transformed"])
 	return nil
 }
 
 func callComputeStats(framer *framing.Framer, numbers []float64) error {
-	req, err := protocol.NewRequest(4, "compute_stats", map[string]interface{}{
+	request, err := protocol.NewRequest(4, "compute_stats", map[string]interface{}{
 		"numbers": numbers,
 	})
 	if err != nil {
@@ -230,74 +230,74 @@ func callComputeStats(framer *framing.Framer, numbers []float64) error {
 	}
 
 	// Send request
-	reqData, _ := req.Marshal()
-	if err := framer.WriteMessage(reqData); err != nil {
+	encodedRequest, _ := request.Marshal()
+	if err := framer.WriteMessage(encodedRequest); err != nil {
 		return err
 	}
 
 	// Read response
-	respData, err := framer.ReadMessage()
+	encodedResponse, err := framer.ReadMessage()
 	if err != nil {
 		return err
 	}
 
-	var resp protocol.Response
-	if err := resp.Unmarshal(respData); err != nil {
+	var response protocol.Response
+	if err := response.Unmarshal(encodedResponse); err != nil {
 		return err
 	}
 
-	if !resp.OK {
-		return fmt.Errorf("error from Python: %s", resp.ErrorMsg)
+	if !response.OK {
+		return fmt.Errorf("error from Python: %s", response.ErrorMsg)
 	}
 
-	var result map[string]interface{}
-	if err := resp.UnmarshalBody(&result); err != nil {
+	var statistics map[string]interface{}
+	if err := response.UnmarshalBody(&statistics); err != nil {
 		return err
 	}
 
 	fmt.Printf("Numbers: %v\n", numbers)
 	fmt.Printf("Statistics:\n")
-	fmt.Printf("  Count: %.0f\n", result["count"])
-	fmt.Printf("  Mean: %.2f\n", result["mean"])
-	fmt.Printf("  Min: %.2f\n", result["min"])
-	fmt.Printf("  Max: %.2f\n", result["max"])
-	fmt.Printf("  Sum: %.2f\n", result["sum"])
+	fmt.Printf("  Count: %.0f\n", statistics["count"])
+	fmt.Printf("  Mean: %.2f\n", statistics["mean"])
+	fmt.Printf("  Min: %.2f\n", statistics["min"])
+	fmt.Printf("  Max: %.2f\n", statistics["max"])
+	fmt.Printf("  Sum: %.2f\n", statistics["sum"])
 	return nil
 }
 
 func callHealth(framer *framing.Framer) error {
-	req, err := protocol.NewRequest(5, "health", map[string]interface{}{})
+	request, err := protocol.NewRequest(5, "health", map[string]interface{}{})
 	if err != nil {
 		return err
 	}
 
 	// Send request
-	reqData, _ := req.Marshal()
-	if err := framer.WriteMessage(reqData); err != nil {
+	encodedRequest, _ := request.Marshal()
+	if err := framer.WriteMessage(encodedRequest); err != nil {
 		return err
 	}
 
 	// Read response
-	respData, err := framer.ReadMessage()
+	encodedResponse, err := framer.ReadMessage()
 	if err != nil {
 		return err
 	}
 
-	var resp protocol.Response
-	if err := resp.Unmarshal(respData); err != nil {
+	var response protocol.Response
+	if err := response.Unmarshal(encodedResponse); err != nil {
 		return err
 	}
 
-	if !resp.OK {
-		return fmt.Errorf("error from Python: %s", resp.ErrorMsg)
+	if !response.OK {
+		return fmt.Errorf("error from Python: %s", response.ErrorMsg)
 	}
 
-	var result map[string]interface{}
-	if err := resp.UnmarshalBody(&result); err != nil {
+	var workerHealth map[string]interface{}
+	if err := response.UnmarshalBody(&workerHealth); err != nil {
 		return err
 	}
 
-	jsonBytes, _ := json.MarshalIndent(result, "", "  ")
-	fmt.Printf("Health check response:\n%s\n", jsonBytes)
+	healthJSON, _ := json.MarshalIndent(workerHealth, "", "  ")
+	fmt.Printf("Health check response:\n%s\n", healthJSON)
 	return nil
 }

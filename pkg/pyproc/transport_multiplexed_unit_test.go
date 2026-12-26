@@ -15,82 +15,82 @@ import (
 	"github.com/YuminosukeSato/pyproc/internal/protocol"
 )
 
-func newPipeTransport(t *testing.T, options map[string]interface{}) (*MultiplexedTransport, net.Conn) {
+func newMultiplexedPipe(t *testing.T, options map[string]interface{}) (*MultiplexedTransport, net.Conn) {
 	t.Helper()
 	if options == nil {
 		options = map[string]interface{}{}
 	}
-	client, server := net.Pipe()
+	clientConn, serverConn := net.Pipe()
 	t.Cleanup(func() {
-		_ = client.Close()
-		_ = server.Close()
+		_ = clientConn.Close()
+		_ = serverConn.Close()
 	})
 	transport := &MultiplexedTransport{
-		config:  TransportConfig{Options: options},
-		logger:  NewLogger(LoggingConfig{Level: "error"}),
-		conn:    client,
-		framer:  framing.NewFramer(client),
-		pending: make(map[uint64]*pendingRequest),
-		closeCh: make(chan struct{}),
+		config:      TransportConfig{Options: options},
+		logger:      NewLogger(LoggingConfig{Level: "error"}),
+		conn:        clientConn,
+		framer:      framing.NewFramer(clientConn),
+		pendingByID: make(map[uint64]*pendingCall),
+		stopReader:  make(chan struct{}),
 	}
-	return transport, server
+	return transport, serverConn
 }
 
-func startReadLoop(t *testing.T, transport *MultiplexedTransport) {
+func startResponseDispatcher(t *testing.T, transport *MultiplexedTransport) {
 	t.Helper()
-	transport.readerWg.Add(1)
-	go transport.readLoop()
+	transport.readerWG.Add(1)
+	go transport.dispatchResponses()
 	t.Cleanup(func() { _ = transport.Close() })
 }
 
 func TestMultiplexedTransportCallSuccess(t *testing.T) {
-	transport, server := newPipeTransport(t, nil)
-	startReadLoop(t, transport)
-	serverFramer := framing.NewFramer(server)
+	transport, serverConn := newMultiplexedPipe(t, nil)
+	startResponseDispatcher(t, transport)
+	serverFramer := framing.NewFramer(serverConn)
 
-	done := make(chan struct{})
+	serverDone := make(chan struct{})
 	go func() {
-		defer close(done)
-		data, err := serverFramer.ReadMessage()
+		defer close(serverDone)
+		encodedRequest, err := serverFramer.ReadMessage()
 		if err != nil {
 			t.Errorf("server read failed: %v", err)
 			return
 		}
-		var req protocol.Request
-		if err := req.Unmarshal(data); err != nil {
+		var receivedRequest protocol.Request
+		if err := receivedRequest.Unmarshal(encodedRequest); err != nil {
 			t.Errorf("request unmarshal failed: %v", err)
 			return
 		}
-		resp, err := protocol.NewResponse(req.ID, map[string]interface{}{"result": float64(req.ID)})
+		serverResponse, err := protocol.NewResponse(receivedRequest.ID, map[string]interface{}{"result": float64(receivedRequest.ID)})
 		if err != nil {
 			t.Errorf("response marshal failed: %v", err)
 			return
 		}
-		respData, err := resp.Marshal()
+		encodedResponse, err := serverResponse.Marshal()
 		if err != nil {
 			t.Errorf("response marshal failed: %v", err)
 			return
 		}
-		if err := serverFramer.WriteMessage(respData); err != nil {
+		if err := serverFramer.WriteMessage(encodedResponse); err != nil {
 			t.Errorf("server write failed: %v", err)
 		}
 	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	t.Cleanup(cancel)
-	req, _ := protocol.NewRequest(0, "predict", map[string]interface{}{"value": 1})
-	resp, err := transport.Call(ctx, req)
+	request, _ := protocol.NewRequest(0, "predict", map[string]interface{}{"value": 1})
+	response, err := transport.Call(ctx, request)
 	if err != nil {
 		t.Fatalf("call failed: %v", err)
 	}
-	var body map[string]interface{}
-	if err := resp.UnmarshalBody(&body); err != nil {
+	var responseBody map[string]interface{}
+	if err := response.UnmarshalBody(&responseBody); err != nil {
 		t.Fatalf("unmarshal body failed: %v", err)
 	}
-	if body["result"] != float64(resp.ID) {
-		t.Fatalf("unexpected result: %v", body["result"])
+	if responseBody["result"] != float64(response.ID) {
+		t.Fatalf("unexpected result: %v", responseBody["result"])
 	}
-	<-done
+	<-serverDone
 }
 
 func TestMultiplexedTransportCallClosed(t *testing.T) {
@@ -103,7 +103,7 @@ func TestMultiplexedTransportCallClosed(t *testing.T) {
 }
 
 func TestMultiplexedTransportCallContextCanceledBeforeWrite(t *testing.T) {
-	transport, _ := newPipeTransport(t, nil)
+	transport, _ := newMultiplexedPipe(t, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err := transport.Call(ctx, &protocol.Request{})
@@ -113,8 +113,8 @@ func TestMultiplexedTransportCallContextCanceledBeforeWrite(t *testing.T) {
 }
 
 func TestMultiplexedTransportCallWriteError(t *testing.T) {
-	transport, server := newPipeTransport(t, nil)
-	_ = server.Close()
+	transport, serverConn := newMultiplexedPipe(t, nil)
+	_ = serverConn.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	t.Cleanup(cancel)
 	_, err := transport.Call(ctx, &protocol.Request{})
@@ -124,8 +124,8 @@ func TestMultiplexedTransportCallWriteError(t *testing.T) {
 }
 
 func TestMultiplexedTransportCallContextDeadline(t *testing.T) {
-	transport, server := newPipeTransport(t, nil)
-	serverFramer := framing.NewFramer(server)
+	transport, serverConn := newMultiplexedPipe(t, nil)
+	serverFramer := framing.NewFramer(serverConn)
 
 	// Drain the request but do not respond.
 	go func() {
@@ -135,15 +135,15 @@ func TestMultiplexedTransportCallContextDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	t.Cleanup(cancel)
 	_, err := transport.Call(ctx, &protocol.Request{})
-	var te *TimeoutError
-	if !errors.As(err, &te) || te.Kind != TimeoutKindContext {
+	var timeoutErr *TimeoutError
+	if !errors.As(err, &timeoutErr) || timeoutErr.Kind != TimeoutKindContext {
 		t.Fatalf("expected context TimeoutError, got %T (%v)", err, err)
 	}
 }
 
 func TestMultiplexedTransportCallContextCanceledAfterWrite(t *testing.T) {
-	transport, server := newPipeTransport(t, nil)
-	serverFramer := framing.NewFramer(server)
+	transport, serverConn := newMultiplexedPipe(t, nil)
+	serverFramer := framing.NewFramer(serverConn)
 
 	requestRead := make(chan struct{})
 	go func() {
@@ -152,41 +152,41 @@ func TestMultiplexedTransportCallContextCanceledAfterWrite(t *testing.T) {
 	}()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	errCh := make(chan error, 1)
+	callErrCh := make(chan error, 1)
 	go func() {
 		_, err := transport.Call(ctx, &protocol.Request{})
-		errCh <- err
+		callErrCh <- err
 	}()
 
 	<-requestRead
 	cancel()
 
-	err := <-errCh
+	err := <-callErrCh
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context canceled, got %v", err)
 	}
 }
 
 func TestMultiplexedTransportCallTransportTimeout(t *testing.T) {
-	transport, server := newPipeTransport(t, map[string]interface{}{
+	transport, serverConn := newMultiplexedPipe(t, map[string]interface{}{
 		"request_timeout": 20 * time.Millisecond,
 	})
-	serverFramer := framing.NewFramer(server)
+	serverFramer := framing.NewFramer(serverConn)
 
 	go func() {
 		_, _ = serverFramer.ReadMessage()
 	}()
 
 	_, err := transport.Call(context.Background(), &protocol.Request{})
-	var te *TimeoutError
-	if !errors.As(err, &te) || te.Kind != TimeoutKindTransport {
+	var timeoutErr *TimeoutError
+	if !errors.As(err, &timeoutErr) || timeoutErr.Kind != TimeoutKindTransport {
 		t.Fatalf("expected transport TimeoutError, got %T (%v)", err, err)
 	}
 }
 
 func TestMultiplexedTransportCallErrCh(t *testing.T) {
-	transport, server := newPipeTransport(t, nil)
-	serverFramer := framing.NewFramer(server)
+	transport, serverConn := newMultiplexedPipe(t, nil)
+	serverFramer := framing.NewFramer(serverConn)
 
 	requestRead := make(chan struct{})
 	go func() {
@@ -194,27 +194,27 @@ func TestMultiplexedTransportCallErrCh(t *testing.T) {
 		close(requestRead)
 	}()
 
-	errCh := make(chan error, 1)
+	callErrCh := make(chan error, 1)
 	go func() {
 		_, err := transport.Call(context.Background(), &protocol.Request{})
-		errCh <- err
+		callErrCh <- err
 	}()
 
 	<-requestRead
-	transport.handleReadError(errors.New("boom"))
-	err := <-errCh
+	transport.shutdownOnReadError(errors.New("boom"))
+	err := <-callErrCh
 	if err == nil || !strings.Contains(err.Error(), "connection error") {
 		t.Fatalf("expected connection error, got %v", err)
 	}
 }
 
 func TestMultiplexedTransportCallMarshalError(t *testing.T) {
-	transport, _ := newPipeTransport(t, nil)
-	original := marshalRequest
-	marshalRequest = func(*protocol.Request) ([]byte, error) {
+	transport, _ := newMultiplexedPipe(t, nil)
+	originalMarshalRequest := marshalMultiplexedRequest
+	marshalMultiplexedRequest = func(*protocol.Request) ([]byte, error) {
 		return nil, errors.New("marshal failed")
 	}
-	t.Cleanup(func() { marshalRequest = original })
+	t.Cleanup(func() { marshalMultiplexedRequest = originalMarshalRequest })
 
 	_, err := transport.Call(context.Background(), &protocol.Request{})
 	if err == nil || !strings.Contains(err.Error(), "failed to marshal request") {
@@ -222,155 +222,155 @@ func TestMultiplexedTransportCallMarshalError(t *testing.T) {
 	}
 }
 
-func TestMultiplexedTransportReadLoopUnmarshalError(t *testing.T) {
-	transport, server := newPipeTransport(t, nil)
-	startReadLoop(t, transport)
-	serverFramer := framing.NewFramer(server)
+func TestMultiplexedTransportDispatchResponsesUnmarshalError(t *testing.T) {
+	transport, serverConn := newMultiplexedPipe(t, nil)
+	startResponseDispatcher(t, transport)
+	serverFramer := framing.NewFramer(serverConn)
 	if err := serverFramer.WriteMessage([]byte("not-json")); err != nil {
 		t.Fatalf("failed to write invalid message: %v", err)
 	}
-	_ = server.Close()
+	_ = serverConn.Close()
 	time.Sleep(10 * time.Millisecond)
 }
 
-func TestMultiplexedTransportReadLoopResponseChannelFull(t *testing.T) {
-	transport, server := newPipeTransport(t, nil)
-	startReadLoop(t, transport)
-	serverFramer := framing.NewFramer(server)
+func TestMultiplexedTransportDispatchResponsesResponseChannelFull(t *testing.T) {
+	transport, serverConn := newMultiplexedPipe(t, nil)
+	startResponseDispatcher(t, transport)
+	serverFramer := framing.NewFramer(serverConn)
 
-	pending := &pendingRequest{
-		id:         1,
-		responseCh: make(chan *protocol.Response, 1),
-		errCh:      make(chan error, 1),
+	call := &pendingCall{
+		requestID:      1,
+		responseCh:     make(chan *protocol.Response, 1),
+		transportErrCh: make(chan error, 1),
 	}
-	pending.responseCh <- &protocol.Response{ID: 1, OK: true}
-	transport.mu.Lock()
-	transport.pending[1] = pending
-	transport.mu.Unlock()
+	call.responseCh <- &protocol.Response{ID: 1, OK: true}
+	transport.pendingMu.Lock()
+	transport.pendingByID[1] = call
+	transport.pendingMu.Unlock()
 
-	resp := &protocol.Response{ID: 1, OK: true, Body: []byte(`{}`)}
-	data, _ := resp.Marshal()
-	if err := serverFramer.WriteMessage(data); err != nil {
+	response := &protocol.Response{ID: 1, OK: true, Body: []byte(`{}`)}
+	encodedResponse, _ := response.Marshal()
+	if err := serverFramer.WriteMessage(encodedResponse); err != nil {
 		t.Fatalf("failed to write response: %v", err)
 	}
-	_ = server.Close()
+	_ = serverConn.Close()
 	time.Sleep(10 * time.Millisecond)
 }
 
-func TestMultiplexedTransportReadLoopUnknownRequest(t *testing.T) {
-	transport, server := newPipeTransport(t, nil)
-	startReadLoop(t, transport)
-	serverFramer := framing.NewFramer(server)
+func TestMultiplexedTransportDispatchResponsesUnknownRequest(t *testing.T) {
+	transport, serverConn := newMultiplexedPipe(t, nil)
+	startResponseDispatcher(t, transport)
+	serverFramer := framing.NewFramer(serverConn)
 
-	resp := &protocol.Response{
+	response := &protocol.Response{
 		ID:   999,
 		OK:   true,
 		Body: []byte(`{}`),
 	}
-	data, _ := resp.Marshal()
-	if err := serverFramer.WriteMessage(data); err != nil {
+	encodedResponse, _ := response.Marshal()
+	if err := serverFramer.WriteMessage(encodedResponse); err != nil {
 		t.Fatalf("failed to write response: %v", err)
 	}
-	_ = server.Close()
+	_ = serverConn.Close()
 	time.Sleep(10 * time.Millisecond)
 }
 
-func TestMultiplexedTransportReadLoopHeaderFallback(t *testing.T) {
-	transport, server := newPipeTransport(t, nil)
+func TestMultiplexedTransportDispatchResponsesHeaderFallback(t *testing.T) {
+	transport, serverConn := newMultiplexedPipe(t, nil)
 	transport.framer = framing.NewEnhancedFramer(transport.conn)
-	startReadLoop(t, transport)
-	serverFramer := framing.NewEnhancedFramer(server)
+	startResponseDispatcher(t, transport)
+	serverFramer := framing.NewEnhancedFramer(serverConn)
 
-	pending := &pendingRequest{
-		id:         7,
-		responseCh: make(chan *protocol.Response, 1),
-		errCh:      make(chan error, 1),
+	call := &pendingCall{
+		requestID:      7,
+		responseCh:     make(chan *protocol.Response, 1),
+		transportErrCh: make(chan error, 1),
 	}
-	transport.mu.Lock()
-	transport.pending[7] = pending
-	transport.mu.Unlock()
+	transport.pendingMu.Lock()
+	transport.pendingByID[7] = call
+	transport.pendingMu.Unlock()
 
-	resp := &protocol.Response{
+	response := &protocol.Response{
 		ID:   0,
 		OK:   true,
 		Body: []byte(`{}`),
 	}
-	respData, _ := resp.Marshal()
-	frame := framing.NewFrame(7, respData)
-	if err := serverFramer.WriteFrame(frame); err != nil {
+	encodedResponse, _ := response.Marshal()
+	responseFrame := framing.NewFrame(7, encodedResponse)
+	if err := serverFramer.WriteFrame(responseFrame); err != nil {
 		t.Fatalf("failed to write frame: %v", err)
 	}
 
 	select {
-	case got := <-pending.responseCh:
-		if got.ID != 7 {
-			t.Fatalf("expected response ID 7, got %d", got.ID)
+	case deliveredResponse := <-call.responseCh:
+		if deliveredResponse.ID != 7 {
+			t.Fatalf("expected response ID 7, got %d", deliveredResponse.ID)
 		}
 	case <-time.After(100 * time.Millisecond):
 		t.Fatal("timed out waiting for response")
 	}
 }
 
-func TestMultiplexedTransportReadLoopClosedSkipsHandle(t *testing.T) {
-	transport, server := newPipeTransport(t, nil)
+func TestMultiplexedTransportDispatchResponsesClosedSkipsHandle(t *testing.T) {
+	transport, serverConn := newMultiplexedPipe(t, nil)
 	transport.closed.Store(true)
-	transport.readerWg.Add(1)
-	go transport.readLoop()
-	_ = server.Close()
-	transport.readerWg.Wait()
+	transport.readerWG.Add(1)
+	go transport.dispatchResponses()
+	_ = serverConn.Close()
+	transport.readerWG.Wait()
 }
 
-func TestMultiplexedTransportHandleReadErrorClosedChannel(t *testing.T) {
+func TestMultiplexedTransportShutdownOnReadErrorClosedChannel(t *testing.T) {
 	transport := &MultiplexedTransport{
-		logger:  NewLogger(LoggingConfig{Level: "error"}),
-		pending: make(map[uint64]*pendingRequest),
-		closeCh: make(chan struct{}),
+		logger:      NewLogger(LoggingConfig{Level: "error"}),
+		pendingByID: make(map[uint64]*pendingCall),
+		stopReader:  make(chan struct{}),
 	}
-	pending := &pendingRequest{
-		id:         1,
-		responseCh: make(chan *protocol.Response, 1),
-		errCh:      make(chan error, 1),
+	call := &pendingCall{
+		requestID:      1,
+		responseCh:     make(chan *protocol.Response, 1),
+		transportErrCh: make(chan error, 1),
 	}
-	transport.pending[1] = pending
-	close(transport.closeCh)
+	transport.pendingByID[1] = call
+	close(transport.stopReader)
 
-	transport.handleReadError(errors.New("boom"))
+	transport.shutdownOnReadError(errors.New("boom"))
 	if !transport.closed.Load() {
 		t.Fatal("expected transport to be closed")
 	}
-	if len(transport.pending) != 0 {
+	if len(transport.pendingByID) != 0 {
 		t.Fatal("expected pending to be cleared")
 	}
 }
 
-func TestMultiplexedTransportHandleReadErrorErrChannelFull(t *testing.T) {
+func TestMultiplexedTransportShutdownOnReadErrorErrChannelFull(t *testing.T) {
 	transport := &MultiplexedTransport{
-		logger:  NewLogger(LoggingConfig{Level: "error"}),
-		pending: make(map[uint64]*pendingRequest),
-		closeCh: make(chan struct{}),
+		logger:      NewLogger(LoggingConfig{Level: "error"}),
+		pendingByID: make(map[uint64]*pendingCall),
+		stopReader:  make(chan struct{}),
 	}
-	pending := &pendingRequest{
-		id:         1,
-		responseCh: make(chan *protocol.Response, 1),
-		errCh:      make(chan error, 1),
+	call := &pendingCall{
+		requestID:      1,
+		responseCh:     make(chan *protocol.Response, 1),
+		transportErrCh: make(chan error, 1),
 	}
-	pending.errCh <- errors.New("filled")
-	transport.pending[1] = pending
+	call.transportErrCh <- errors.New("filled")
+	transport.pendingByID[1] = call
 
-	transport.handleReadError(errors.New("boom"))
-	if len(transport.pending) != 0 {
+	transport.shutdownOnReadError(errors.New("boom"))
+	if len(transport.pendingByID) != 0 {
 		t.Fatal("expected pending to be cleared")
 	}
 }
 
 func TestMultiplexedTransportCloseAndIsHealthy(t *testing.T) {
-	transport, _ := newPipeTransport(t, nil)
-	pending := &pendingRequest{
-		id:         1,
-		responseCh: make(chan *protocol.Response, 1),
-		errCh:      make(chan error, 1),
+	transport, _ := newMultiplexedPipe(t, nil)
+	call := &pendingCall{
+		requestID:      1,
+		responseCh:     make(chan *protocol.Response, 1),
+		transportErrCh: make(chan error, 1),
 	}
-	transport.pending[1] = pending
+	transport.pendingByID[1] = call
 	if !transport.IsHealthy() {
 		t.Fatal("expected transport to be healthy")
 	}
@@ -380,28 +380,28 @@ func TestMultiplexedTransportCloseAndIsHealthy(t *testing.T) {
 	if transport.IsHealthy() {
 		t.Fatal("expected transport to be unhealthy after close")
 	}
-	if len(transport.pending) != 0 {
+	if len(transport.pendingByID) != 0 {
 		t.Fatal("expected pending to be cleared on close")
 	}
 }
 
 func TestMultiplexedTransportCloseErrChannelFull(t *testing.T) {
-	transport, _ := newPipeTransport(t, nil)
-	pending := &pendingRequest{
-		id:         1,
-		responseCh: make(chan *protocol.Response, 1),
-		errCh:      make(chan error, 1),
+	transport, _ := newMultiplexedPipe(t, nil)
+	call := &pendingCall{
+		requestID:      1,
+		responseCh:     make(chan *protocol.Response, 1),
+		transportErrCh: make(chan error, 1),
 	}
-	pending.errCh <- errors.New("filled")
-	transport.pending[1] = pending
+	call.transportErrCh <- errors.New("filled")
+	transport.pendingByID[1] = call
 	if err := transport.Close(); err != nil {
 		t.Fatalf("close failed: %v", err)
 	}
 }
 
 func TestMultiplexedTransportCloseWithClosedChannel(t *testing.T) {
-	transport, _ := newPipeTransport(t, nil)
-	close(transport.closeCh)
+	transport, _ := newMultiplexedPipe(t, nil)
+	close(transport.stopReader)
 	if err := transport.Close(); err != nil {
 		t.Fatalf("close failed: %v", err)
 	}
@@ -422,9 +422,9 @@ func TestMultiplexedTransportConnectSuccess(t *testing.T) {
 
 	acceptDone := make(chan struct{})
 	go func() {
-		conn, _ := listener.Accept()
-		if conn != nil {
-			_ = conn.Close()
+		serverConn, _ := listener.Accept()
+		if serverConn != nil {
+			_ = serverConn.Close()
 		}
 		close(acceptDone)
 	}()
@@ -474,10 +474,10 @@ func TestNewMultiplexedTransportSuccess(t *testing.T) {
 	})
 
 	go func() {
-		conn, _ := listener.Accept()
-		if conn != nil {
+		serverConn, _ := listener.Accept()
+		if serverConn != nil {
 			time.Sleep(20 * time.Millisecond)
-			_ = conn.Close()
+			_ = serverConn.Close()
 		}
 	}()
 

@@ -37,7 +37,7 @@ type SocketSecurityConfig struct {
 
 // DefaultSocketSecurityConfig returns the default security configuration
 func DefaultSocketSecurityConfig() SocketSecurityConfig {
-	cfg := SocketSecurityConfig{
+	defaults := SocketSecurityConfig{
 		SocketPerms:     0600,
 		DirPerms:        0750,
 		RequireSameUser: true,
@@ -45,12 +45,12 @@ func DefaultSocketSecurityConfig() SocketSecurityConfig {
 
 	// Use /run/pyproc if we have permissions, otherwise fallback to /tmp/pyproc
 	if os.Geteuid() == 0 {
-		cfg.SocketDir = "/run/pyproc"
+		defaults.SocketDir = "/run/pyproc"
 	} else {
-		cfg.SocketDir = filepath.Join(os.TempDir(), "pyproc")
+		defaults.SocketDir = filepath.Join(os.TempDir(), "pyproc")
 	}
 
-	return cfg
+	return defaults
 }
 
 // SecureSocketPath creates a secure directory for socket files and returns the
@@ -88,21 +88,21 @@ func SecureSocketPath(config SocketSecurityConfig, socketName string) (string, e
 	return socketPath, nil
 }
 
-// verifySocketDir checks that dir is a real directory owned by the current user.
-func verifySocketDir(dir string) error {
-	info, err := os.Lstat(dir)
+// verifySocketDir checks that socketDir is a real directory owned by the current user.
+func verifySocketDir(socketDir string) error {
+	dirInfo, err := os.Lstat(socketDir)
 	if err != nil {
 		return fmt.Errorf("failed to stat socket directory: %w", err)
 	}
-	if !info.IsDir() {
-		return fmt.Errorf("socket directory %s is not a directory", dir)
+	if !dirInfo.IsDir() {
+		return fmt.Errorf("socket directory %s is not a directory", socketDir)
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
+	dirStat, ok := dirInfo.Sys().(*syscall.Stat_t)
 	if !ok {
-		return fmt.Errorf("failed to determine owner of socket directory %s", dir)
+		return fmt.Errorf("failed to determine owner of socket directory %s", socketDir)
 	}
-	if stat.Uid != uint32(os.Geteuid()) {
-		return fmt.Errorf("socket directory %s is owned by uid %d, not the current user", dir, stat.Uid)
+	if dirStat.Uid != uint32(os.Geteuid()) {
+		return fmt.Errorf("socket directory %s is owned by uid %d, not the current user", socketDir, dirStat.Uid)
 	}
 	return nil
 }
@@ -125,27 +125,27 @@ func peerCredentials(conn net.Conn) (*PeerCredentials, error) {
 		return nil, fmt.Errorf("failed to get raw connection: %w", err)
 	}
 
-	var peerCreds *PeerCredentials
-	var credErr error
+	var peer *PeerCredentials
+	var lookupErr error
 
-	err = rawConn.Control(func(fd uintptr) {
-		peerCreds, credErr = getPeerCredentials(int(fd))
+	err = rawConn.Control(func(socketFD uintptr) {
+		peer, lookupErr = peerCredentialsFromFD(int(socketFD))
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to control connection: %w", err)
 	}
-	if credErr != nil {
-		return nil, fmt.Errorf("failed to get peer credentials: %w", credErr)
+	if lookupErr != nil {
+		return nil, fmt.Errorf("failed to get peer credentials: %w", lookupErr)
 	}
-	if peerCreds == nil {
+	if peer == nil {
 		return nil, errors.New("peer credentials are nil")
 	}
-	return peerCreds, nil
+	return peer, nil
 }
 
 // VerifyPeerCredentials verifies the credentials of a peer connection using SO_PEERCRED
 func VerifyPeerCredentials(conn net.Conn, config SocketSecurityConfig) error {
-	peerCreds, err := peerCredentials(conn)
+	peer, err := peerCredentials(conn)
 	if err != nil {
 		return err
 	}
@@ -153,43 +153,43 @@ func VerifyPeerCredentials(conn net.Conn, config SocketSecurityConfig) error {
 	// Verify credentials against configuration
 	if config.RequireSameUser {
 		currentUID := uint32(os.Geteuid())
-		if peerCreds.UID != currentUID {
-			return fmt.Errorf("peer UID %d does not match server UID %d", peerCreds.UID, currentUID)
+		if peer.UID != currentUID {
+			return fmt.Errorf("peer UID %d does not match server UID %d", peer.UID, currentUID)
 		}
 	}
 
 	// Check allowed UIDs if specified
 	if len(config.AllowedUIDs) > 0 {
-		allowed := false
-		for _, uid := range config.AllowedUIDs {
-			if peerCreds.UID == uid {
-				allowed = true
+		hasAllowedUID := false
+		for _, allowedUID := range config.AllowedUIDs {
+			if peer.UID == allowedUID {
+				hasAllowedUID = true
 				break
 			}
 		}
-		if !allowed {
-			return fmt.Errorf("peer UID %d is not in allowed list", peerCreds.UID)
+		if !hasAllowedUID {
+			return fmt.Errorf("peer UID %d is not in allowed list", peer.UID)
 		}
 	}
 
 	// Check allowed GIDs if specified
 	if len(config.AllowedGIDs) > 0 {
-		allowed := false
-		for _, gid := range config.AllowedGIDs {
-			if peerCreds.GID == gid {
-				allowed = true
+		hasAllowedGID := false
+		for _, allowedGID := range config.AllowedGIDs {
+			if peer.GID == allowedGID {
+				hasAllowedGID = true
 				break
 			}
 		}
-		if !allowed {
-			return fmt.Errorf("peer GID %d is not in allowed list", peerCreds.GID)
+		if !hasAllowedGID {
+			return fmt.Errorf("peer GID %d is not in allowed list", peer.GID)
 		}
 	}
 
 	return nil
 }
 
-// getPeerCredentials is implemented in platform-specific files:
+// peerCredentialsFromFD is implemented in platform-specific files:
 // - socket_security_linux.go for Linux (using SO_PEERCRED)
 // - socket_security_darwin.go for macOS (using LOCAL_PEERCRED)
 
@@ -202,19 +202,19 @@ type SecureListener struct {
 // NewSecureListener creates a new secure Unix domain socket listener
 func NewSecureListener(socketPath string, config SocketSecurityConfig) (*SecureListener, error) {
 	// Create secure socket path
-	path, err := SecureSocketPath(config, filepath.Base(socketPath))
+	securePath, err := SecureSocketPath(config, filepath.Base(socketPath))
 	if err != nil {
 		return nil, err
 	}
 
 	// Create the listener
-	listener, err := net.Listen("unix", path)
+	listener, err := net.Listen("unix", securePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create listener: %w", err)
 	}
 
 	// Set socket permissions
-	if err := SetSocketPermissions(path, config.SocketPerms); err != nil {
+	if err := SetSocketPermissions(securePath, config.SocketPerms); err != nil {
 		_ = listener.Close()
 		return nil, fmt.Errorf("failed to set socket permissions: %w", err)
 	}
@@ -230,14 +230,14 @@ func NewSecureListener(socketPath string, config SocketSecurityConfig) (*SecureL
 // cannot stop a server loop that treats Accept errors as fatal.
 func (l *SecureListener) Accept() (net.Conn, error) {
 	for {
-		conn, err := l.Listener.Accept()
+		peerConn, err := l.Listener.Accept()
 		if err != nil {
 			return nil, err
 		}
-		if err := VerifyPeerCredentials(conn, l.config); err != nil {
-			_ = conn.Close()
+		if err := VerifyPeerCredentials(peerConn, l.config); err != nil {
+			_ = peerConn.Close()
 			continue
 		}
-		return conn, nil
+		return peerConn, nil
 	}
 }

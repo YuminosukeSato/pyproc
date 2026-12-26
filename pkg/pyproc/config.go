@@ -76,49 +76,49 @@ type MetricsConfig struct {
 
 // LoadConfig loads configuration from file and environment
 func LoadConfig(configPath string) (*Config, error) {
-	v := viper.New()
+	settings := viper.New()
 
 	// Set defaults
-	setDefaults(v)
+	setDefaults(settings)
 
 	// Set config file
 	if configPath != "" {
-		v.SetConfigFile(configPath)
+		settings.SetConfigFile(configPath)
 	} else {
-		v.SetConfigName("config")
-		v.SetConfigType("yaml")
-		v.AddConfigPath(".")
-		v.AddConfigPath("./config")
-		v.AddConfigPath("/etc/pyproc")
+		settings.SetConfigName("config")
+		settings.SetConfigType("yaml")
+		settings.AddConfigPath(".")
+		settings.AddConfigPath("./config")
+		settings.AddConfigPath("/etc/pyproc")
 	}
 
 	// Read environment variables, e.g. PYPROC_POOL_WORKERS for pool.workers
-	v.SetEnvPrefix("PYPROC")
-	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
-	v.AutomaticEnv()
+	settings.SetEnvPrefix("PYPROC")
+	settings.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	settings.AutomaticEnv()
 	// Documented short names that do not follow the key
-	_ = v.BindEnv("logging.level", "PYPROC_LOGGING_LEVEL", "PYPROC_LOG_LEVEL")
-	_ = v.BindEnv("python.executable", "PYPROC_PYTHON_EXECUTABLE", "PYPROC_PYTHON_EXEC")
+	_ = settings.BindEnv("logging.level", "PYPROC_LOGGING_LEVEL", "PYPROC_LOG_LEVEL")
+	_ = settings.BindEnv("python.executable", "PYPROC_PYTHON_EXECUTABLE", "PYPROC_PYTHON_EXEC")
 
 	// Read config file
-	if err := v.ReadInConfig(); err != nil {
+	if err := settings.ReadInConfig(); err != nil {
 		// It's ok if config file doesn't exist, we have defaults
 		if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
 			return nil, fmt.Errorf("failed to read config: %w", err)
 		}
 	}
 
-	if err := normalizeDurations(v); err != nil {
+	if err := normalizeDurations(settings); err != nil {
 		return nil, err
 	}
 
 	// Unmarshal config
-	var cfg Config
-	if err := v.Unmarshal(&cfg); err != nil {
+	var config Config
+	if err := settings.Unmarshal(&config); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal config: %w", err)
 	}
 
-	return &cfg, nil
+	return &config, nil
 }
 
 // durationUnits lists the duration settings and the unit of a bare number.
@@ -133,58 +133,58 @@ var durationUnits = map[string]time.Duration{
 
 // normalizeDurations accepts bare numbers, which environment variables deliver
 // as strings, as well as Go durations such as "1m30s".
-func normalizeDurations(v *viper.Viper) error {
-	for key, unit := range durationUnits {
-		raw := v.GetString(key)
-		if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
-			v.Set(key, time.Duration(n)*unit)
+func normalizeDurations(settings *viper.Viper) error {
+	for key, defaultUnit := range durationUnits {
+		rawDuration := settings.GetString(key)
+		if unitCount, err := strconv.ParseInt(rawDuration, 10, 64); err == nil {
+			settings.Set(key, time.Duration(unitCount)*defaultUnit)
 			continue
 		}
-		d, err := time.ParseDuration(raw)
+		duration, err := time.ParseDuration(rawDuration)
 		if err != nil {
 			return fmt.Errorf("invalid duration for %s: %w", key, err)
 		}
-		v.Set(key, d)
+		settings.Set(key, duration)
 	}
 	return nil
 }
 
-func setDefaults(v *viper.Viper) {
+func setDefaults(settings *viper.Viper) {
 	// Pool defaults
-	v.SetDefault("pool.workers", 4)
-	v.SetDefault("pool.max_in_flight", 10)
-	v.SetDefault("pool.max_in_flight_per_worker", 1)
-	v.SetDefault("pool.start_timeout", 30)
-	v.SetDefault("pool.health_interval", 30)
-	v.SetDefault("pool.restart.max_attempts", 5)
-	v.SetDefault("pool.restart.initial_backoff", 1000)
-	v.SetDefault("pool.restart.max_backoff", 30000)
-	v.SetDefault("pool.restart.multiplier", 2.0)
+	settings.SetDefault("pool.workers", 4)
+	settings.SetDefault("pool.max_in_flight", 10)
+	settings.SetDefault("pool.max_in_flight_per_worker", 1)
+	settings.SetDefault("pool.start_timeout", 30)
+	settings.SetDefault("pool.health_interval", 30)
+	settings.SetDefault("pool.restart.max_attempts", 5)
+	settings.SetDefault("pool.restart.initial_backoff", 1000)
+	settings.SetDefault("pool.restart.max_backoff", 30000)
+	settings.SetDefault("pool.restart.multiplier", 2.0)
 
 	// Python defaults
-	v.SetDefault("python.executable", "python3")
-	v.SetDefault("python.worker_script", "./worker.py")
-	v.SetDefault("python.env", map[string]string{
+	settings.SetDefault("python.executable", "python3")
+	settings.SetDefault("python.worker_script", "./worker.py")
+	settings.SetDefault("python.env", map[string]string{
 		"PYTHONUNBUFFERED": "1",
 	})
 
 	// Socket defaults
-	v.SetDefault("socket.dir", "/tmp")
-	v.SetDefault("socket.prefix", "pyproc")
-	v.SetDefault("socket.permissions", 0600)
+	settings.SetDefault("socket.dir", "/tmp")
+	settings.SetDefault("socket.prefix", "pyproc")
+	settings.SetDefault("socket.permissions", 0600)
 
 	// Protocol defaults
-	v.SetDefault("protocol.max_frame_size", 10485760) // 10MB
-	v.SetDefault("protocol.request_timeout", 60)
-	v.SetDefault("protocol.connection_timeout", 5)
+	settings.SetDefault("protocol.max_frame_size", 10485760) // 10MB
+	settings.SetDefault("protocol.request_timeout", 60)
+	settings.SetDefault("protocol.connection_timeout", 5)
 
 	// Logging defaults
-	v.SetDefault("logging.level", "info")
-	v.SetDefault("logging.format", "json")
-	v.SetDefault("logging.trace_enabled", true)
+	settings.SetDefault("logging.level", "info")
+	settings.SetDefault("logging.format", "json")
+	settings.SetDefault("logging.trace_enabled", true)
 
 	// Metrics defaults
-	v.SetDefault("metrics.enabled", true)
-	v.SetDefault("metrics.endpoint", ":9090")
-	v.SetDefault("metrics.path", "/metrics")
+	settings.SetDefault("metrics.enabled", true)
+	settings.SetDefault("metrics.endpoint", ":9090")
+	settings.SetDefault("metrics.path", "/metrics")
 }

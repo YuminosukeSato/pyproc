@@ -16,11 +16,11 @@ from pyproc_worker.tracing import (
 def test_tracing_disabled_without_otel() -> None:
     """Test that tracing is disabled when OpenTelemetry is not installed."""
     if HAS_OTEL:
-        manager = TracingManager(enabled=False)
-        assert not manager.enabled
+        tracing_manager = TracingManager(enabled=False)
+        assert not tracing_manager.enabled
     else:
-        manager = TracingManager(enabled=True)
-        assert not manager.enabled
+        tracing_manager = TracingManager(enabled=True)
+        assert not tracing_manager.enabled
 
 
 def test_tracing_manager_init() -> None:
@@ -28,16 +28,16 @@ def test_tracing_manager_init() -> None:
     if not HAS_OTEL:
         pytest.skip("OpenTelemetry not installed")
 
-    manager = TracingManager(enabled=True, service_name="test-service")
-    assert manager.enabled
-    assert manager.service_name == "test-service"
+    tracing_manager = TracingManager(enabled=True, service_name="test-service")
+    assert tracing_manager.enabled
+    assert tracing_manager.service_name == "test-service"
 
 
 def test_worker_tracing_init() -> None:
     """Test WorkerTracing initialization."""
-    tracing = WorkerTracing(worker_id="test-worker")
-    assert tracing.worker_id == "test-worker"
-    assert tracing.manager is not None
+    worker_tracing = WorkerTracing(worker_id="test-worker")
+    assert worker_tracing.worker_id == "test-worker"
+    assert worker_tracing.manager is not None
 
 
 def test_trace_request_context() -> None:
@@ -45,40 +45,40 @@ def test_trace_request_context() -> None:
     if not HAS_OTEL:
         pytest.skip("OpenTelemetry not installed")
 
-    tracing = WorkerTracing(worker_id="test-worker")
+    worker_tracing = WorkerTracing(worker_id="test-worker")
     request = {
         "id": 123,
         "method": "test_method",
         "body": {"data": "test"},
     }
 
-    with tracing.trace_request(request) as span:
+    with worker_tracing.trace_request(request) as request_span:
         # Span should be None if tracing is disabled by default
         if os.environ.get("PYPROC_TRACING_ENABLED") != "true":
-            assert span is None
+            assert request_span is None
         else:
-            assert span is not None
+            assert request_span is not None
 
 
 def test_trace_method_decorator() -> None:
     """Test the trace_method decorator."""
 
     @trace_method
-    def sample_method(request):
-        return {"result": request.get("value", 0) * 2}
+    def double_value(request_body):
+        return {"result": request_body.get("value", 0) * 2}
 
-    request = {"value": 21}
-    result = sample_method(request)
-    assert result == {"result": 42}
-    assert sample_method.__name__ == "sample_method"
+    request_body = {"value": 21}
+    response_body = double_value(request_body)
+    assert response_body == {"result": 42}
+    assert double_value.__name__ == "double_value"
 
 
 def test_add_response_headers() -> None:
     """Test adding trace headers to response."""
-    tracing = WorkerTracing()
+    worker_tracing = WorkerTracing()
     response = {"id": 1, "ok": True, "body": {}}
 
-    tracing.add_response_headers(response)
+    worker_tracing.add_response_headers(response)
 
     # Headers should only be added if tracing is enabled
     if os.environ.get("PYPROC_TRACING_ENABLED") == "true" and HAS_OTEL:
@@ -94,14 +94,14 @@ def test_tracing_with_exception() -> None:
         pytest.skip("OpenTelemetry not installed")
 
     os.environ["PYPROC_TRACING_ENABLED"] = "true"
-    tracing = WorkerTracing()
+    worker_tracing = WorkerTracing()
 
     request = {"id": 1, "method": "failing_method"}
 
     try:
-        with tracing.trace_request(request) as span:
-            msg = "Test error"
-            raise ValueError(msg)
+        with worker_tracing.trace_request(request) as request_span:
+            error_message = "Test error"
+            raise ValueError(error_message)
     except ValueError:
         pass  # Expected
 
@@ -114,16 +114,16 @@ def test_extract_inject_context() -> None:
     if not HAS_OTEL:
         pytest.skip("OpenTelemetry not installed")
 
-    manager = TracingManager(enabled=True)
+    tracing_manager = TracingManager(enabled=True)
 
     # Test injection
-    carrier = {}
-    manager.inject_context(carrier)
+    trace_headers = {}
+    tracing_manager.inject_context(trace_headers)
 
     # Test extraction (should not fail even with empty carrier)
-    context = manager.extract_context(carrier)
+    trace_context = tracing_manager.extract_context(trace_headers)
     # Context could be None or an empty context
-    assert context is not None or not manager.enabled
+    assert trace_context is not None or not tracing_manager.enabled
 
 
 def test_extract_trace_context_valid() -> None:
@@ -131,12 +131,12 @@ def test_extract_trace_context_valid() -> None:
     if not HAS_OTEL:
         pytest.skip("OpenTelemetry not installed")
 
-    request = {
+    trace_headers = {
         "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
         "tracestate": "congo=t61rcWkgMzE",
     }
-    context = extract_trace_context(request)
-    assert context is not None
+    trace_context = extract_trace_context(trace_headers)
+    assert trace_context is not None
 
 
 def test_extract_trace_context_missing_traceparent() -> None:
@@ -145,10 +145,10 @@ def test_extract_trace_context_missing_traceparent() -> None:
         pytest.skip("OpenTelemetry not installed")
 
     # Should not crash when traceparent is missing
-    request = {}
-    context = extract_trace_context(request)
+    trace_headers = {}
+    trace_context = extract_trace_context(trace_headers)
     # Function should handle gracefully (return context with empty values)
-    assert context is not None
+    assert trace_context is not None
 
 
 def test_extract_trace_context_partial() -> None:
@@ -156,11 +156,11 @@ def test_extract_trace_context_partial() -> None:
     if not HAS_OTEL:
         pytest.skip("OpenTelemetry not installed")
 
-    request = {
+    trace_headers = {
         "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
     }
-    context = extract_trace_context(request)
-    assert context is not None
+    trace_context = extract_trace_context(trace_headers)
+    assert trace_context is not None
 
 
 def test_extract_trace_context_without_otel() -> None:
@@ -168,8 +168,8 @@ def test_extract_trace_context_without_otel() -> None:
     if HAS_OTEL:
         pytest.skip("OpenTelemetry is installed, skipping negative test")
 
-    request = {
+    trace_headers = {
         "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
     }
-    context = extract_trace_context(request)
-    assert context is None
+    trace_context = extract_trace_context(trace_headers)
+    assert trace_context is None

@@ -35,8 +35,8 @@ class UnixXMLRPCServer(UnixStreamServer, SimpleXMLRPCServer):
         )
 
         # Register methods
-        for name, func in METHODS.items():
-            self.register_function(func, name)
+        for method_name, handler in METHODS.items():
+            self.register_function(handler, method_name)
 
         print(f"XML-RPC server listening on {socket_path}")
 
@@ -65,14 +65,14 @@ def main():
     socket_path = sys.argv[1]
 
     # Create and run the server
-    server = UnixXMLRPCServer(socket_path)
+    xmlrpc_server = UnixXMLRPCServer(socket_path)
 
     try:
         print(f"XML-RPC server running on {socket_path}")
-        server.serve_forever()
+        xmlrpc_server.serve_forever()
     except KeyboardInterrupt:
         print("\nShutting down XML-RPC server...")
-        server.shutdown()
+        xmlrpc_server.shutdown()
 
 
 if __name__ == "__main__":

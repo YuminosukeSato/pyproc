@@ -48,8 +48,8 @@ type Worker struct {
 	state    atomic.Int32
 	pid      atomic.Int32
 
-	stopCh chan struct{}
-	doneCh chan struct{}
+	stopRequested chan struct{}
+	monitorDone   chan struct{}
 }
 
 // NewWorker creates a new worker instance
@@ -59,10 +59,10 @@ func NewWorker(cfg WorkerConfig, logger *Logger) *Worker {
 	}
 
 	return &Worker{
-		cfg:    cfg,
-		logger: logger.WithWorker(cfg.ID),
-		stopCh: make(chan struct{}),
-		doneCh: make(chan struct{}),
+		cfg:           cfg,
+		logger:        logger.WithWorker(cfg.ID),
+		stopRequested: make(chan struct{}),
+		monitorDone:   make(chan struct{}),
 	}
 }
 
@@ -94,8 +94,8 @@ func (w *Worker) Start(ctx context.Context) error {
 
 	// Set environment variables
 	cmd.Env = os.Environ()
-	for k, v := range w.cfg.Env {
-		cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%s", k, v))
+	for envName, envValue := range w.cfg.Env {
+		cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%s", envName, envValue))
 	}
 	cmd.Env = append(cmd.Env, fmt.Sprintf("PYPROC_SOCKET_PATH=%s", w.cfg.SocketPath))
 
@@ -117,47 +117,47 @@ func (w *Worker) Start(ctx context.Context) error {
 	w.logger.InfoContext(ctx, "Worker process started", "pid", cmd.Process.Pid)
 
 	// Start monitoring goroutine
-	doneCh := w.doneCh
-	go w.monitor()
+	monitorDone := w.monitorDone
+	go w.monitorProcess()
 
 	// Wait for the socket to be available
-	socketReady := make(chan error, 1)
+	readinessResult := make(chan error, 1)
 	go func() {
-		ticker := time.NewTicker(100 * time.Millisecond)
-		defer ticker.Stop()
+		socketProbeTicker := time.NewTicker(100 * time.Millisecond)
+		defer socketProbeTicker.Stop()
 
-		timeout := time.After(w.cfg.StartTimeout)
+		startupTimeout := time.After(w.cfg.StartTimeout)
 		for {
 			select {
-			case <-ticker.C:
+			case <-socketProbeTicker.C:
 				// Try to connect to the socket
-				conn, err := net.Dial("unix", w.cfg.SocketPath)
+				probeConn, err := net.Dial("unix", w.cfg.SocketPath)
 				if err == nil {
 					// Never report ready on a socket owned by someone else
-					err = w.verifyPeer(conn)
-					_ = conn.Close()
-					socketReady <- err
+					err = w.verifyPeer(probeConn)
+					_ = probeConn.Close()
+					readinessResult <- err
 					return
 				}
-			case <-doneCh:
-				socketReady <- errors.New("worker process exited before its socket was ready")
+			case <-monitorDone:
+				readinessResult <- errors.New("worker process exited before its socket was ready")
 				return
-			case <-timeout:
-				socketReady <- fmt.Errorf("worker start timeout after %v", w.cfg.StartTimeout)
+			case <-startupTimeout:
+				readinessResult <- fmt.Errorf("worker start timeout after %v", w.cfg.StartTimeout)
 				return
 			case <-ctx.Done():
-				socketReady <- ctx.Err()
+				readinessResult <- ctx.Err()
 				return
 			}
 		}
 	}()
 
 	// Wait for socket to be ready
-	if err := <-socketReady; err != nil {
-		if err := w.Stop(); err != nil {
-			w.logger.Error("failed to stop worker after socket error", "error", err)
+	if readinessErr := <-readinessResult; readinessErr != nil {
+		if stopErr := w.Stop(); stopErr != nil {
+			w.logger.Error("failed to stop worker after socket error", "error", stopErr)
 		}
-		return err
+		return readinessErr
 	}
 
 	w.state.Store(int32(WorkerStateRunning))
@@ -170,36 +170,36 @@ func (w *Worker) Start(ctx context.Context) error {
 // this Worker spawned, or at least runs as the same user. Without this check a
 // local user who binds the path first could impersonate the worker.
 func (w *Worker) verifyPeer(conn net.Conn) error {
-	creds, err := peerCredentials(conn)
+	peer, err := peerCredentials(conn)
 	if err != nil {
 		return fmt.Errorf("failed to verify worker socket peer: %w", err)
 	}
-	if !isTrustedPeer(creds, uint32(os.Geteuid()), w.pid.Load()) {
-		return fmt.Errorf("worker socket %s is owned by unexpected peer (uid %d)", w.cfg.SocketPath, creds.UID)
+	if !isTrustedPeer(peer, uint32(os.Geteuid()), w.pid.Load()) {
+		return fmt.Errorf("worker socket %s is owned by unexpected peer (uid %d)", w.cfg.SocketPath, peer.UID)
 	}
 	return nil
 }
 
-// isTrustedPeer accepts a peer that runs as uid, or that is the spawned process
+// isTrustedPeer accepts a peer that runs as expectedUID, or that is the spawned process
 // itself, which may have dropped privileges before binding the socket.
-func isTrustedPeer(creds *PeerCredentials, uid uint32, pid int32) bool {
-	return creds.UID == uid || (pid != 0 && creds.PID == pid)
+func isTrustedPeer(peer *PeerCredentials, expectedUID uint32, workerPID int32) bool {
+	return peer.UID == expectedUID || (workerPID != 0 && peer.PID == workerPID)
 }
 
-// removeStaleSocket removes a leftover Unix domain socket at path. It refuses to
+// removeStaleSocket removes a leftover Unix domain socket at socketPath. It refuses to
 // delete anything that is not a socket.
-func removeStaleSocket(path string) error {
-	info, err := os.Lstat(path)
+func removeStaleSocket(socketPath string) error {
+	fileInfo, err := os.Lstat(socketPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
 		return fmt.Errorf("failed to stat socket path: %w", err)
 	}
-	if info.Mode()&os.ModeSocket == 0 {
-		return fmt.Errorf("refusing to remove %s: not a socket", path)
+	if fileInfo.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("refusing to remove %s: not a socket", socketPath)
 	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	if err := os.Remove(socketPath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to remove existing socket: %w", err)
 	}
 	return nil
@@ -217,7 +217,7 @@ func (w *Worker) Stop() error {
 	w.logger.Info("Stopping worker")
 
 	// Signal stop
-	close(w.stopCh)
+	close(w.stopRequested)
 
 	// Get the command
 	w.cmdMu.RLock()
@@ -231,13 +231,13 @@ func (w *Worker) Stop() error {
 		}
 
 		// Wait for process to exit with timeout
-		done := make(chan error, 1)
+		exitResult := make(chan error, 1)
 		go func() {
-			done <- w.wait()
+			exitResult <- w.waitForExit()
 		}()
 
 		select {
-		case <-done:
+		case <-exitResult:
 			// Process exited gracefully
 		case <-time.After(5 * time.Second):
 			// Force kill after timeout
@@ -245,7 +245,7 @@ func (w *Worker) Stop() error {
 			if err := cmd.Process.Kill(); err != nil {
 				w.logger.Error("Failed to kill worker process", "error", err)
 			}
-			<-done // Wait for process to be reaped
+			<-exitResult // Wait for process to be reaped
 		}
 	}
 
@@ -255,7 +255,7 @@ func (w *Worker) Stop() error {
 	}
 
 	// Wait for monitor to finish
-	<-w.doneCh
+	<-w.monitorDone
 
 	w.state.Store(int32(WorkerStateStopped))
 	w.pid.Store(0)
@@ -264,8 +264,8 @@ func (w *Worker) Stop() error {
 	return nil
 }
 
-// wait wraps cmd.Wait() to ensure it's called only once
-func (w *Worker) wait() error {
+// waitForExit wraps cmd.Wait() to ensure it's called only once
+func (w *Worker) waitForExit() error {
 	w.cmdMu.RLock()
 	cmd := w.cmd
 	w.cmdMu.RUnlock()
@@ -296,8 +296,8 @@ func (w *Worker) Restart(ctx context.Context) error {
 	// Reset channels for new process
 	// Note: We don't reset waitOnce here as it can cause race conditions
 	// Each new process will get its own waitOnce via Start()
-	w.stopCh = make(chan struct{})
-	w.doneCh = make(chan struct{})
+	w.stopRequested = make(chan struct{})
+	w.monitorDone = make(chan struct{})
 
 	if err := w.Start(ctx); err != nil {
 		return fmt.Errorf("failed to start worker: %w", err)
@@ -306,9 +306,9 @@ func (w *Worker) Restart(ctx context.Context) error {
 	return nil
 }
 
-// monitor monitors the worker process and handles unexpected exits
-func (w *Worker) monitor() {
-	defer close(w.doneCh)
+// monitorProcess watches the worker process and handles unexpected exits
+func (w *Worker) monitorProcess() {
+	defer close(w.monitorDone)
 
 	w.cmdMu.RLock()
 	cmd := w.cmd
@@ -319,20 +319,20 @@ func (w *Worker) monitor() {
 	}
 
 	// Wait for either stop signal or process exit
-	waitCh := make(chan error, 1)
+	exitResult := make(chan error, 1)
 	go func() {
-		waitCh <- w.wait()
+		exitResult <- w.waitForExit()
 	}()
 
 	select {
-	case <-w.stopCh:
+	case <-w.stopRequested:
 		// Normal stop requested
 		return
-	case err := <-waitCh:
+	case exitErr := <-exitResult:
 		// Process exited unexpectedly
 		if w.state.Load() == int32(WorkerStateRunning) {
-			if err != nil {
-				w.logger.Error("Worker process exited unexpectedly", "error", err)
+			if exitErr != nil {
+				w.logger.Error("Worker process exited unexpectedly", "error", exitErr)
 			} else {
 				w.logger.Warn("Worker process exited unexpectedly with status 0")
 			}

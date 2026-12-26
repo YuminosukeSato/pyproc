@@ -23,15 +23,15 @@ type Logger struct {
 func NewLogger(cfg LoggingConfig) *Logger {
 	var handler slog.Handler
 
-	opts := &slog.HandlerOptions{
+	handlerOptions := &slog.HandlerOptions{
 		Level: parseLogLevel(cfg.Level),
 	}
 
 	switch cfg.Format {
 	case "json":
-		handler = slog.NewJSONHandler(os.Stdout, opts)
+		handler = slog.NewJSONHandler(os.Stdout, handlerOptions)
 	default:
-		handler = slog.NewTextHandler(os.Stdout, opts)
+		handler = slog.NewTextHandler(os.Stdout, handlerOptions)
 	}
 
 	return &Logger{
@@ -48,8 +48,8 @@ func WithTraceID(ctx context.Context) context.Context {
 
 // GetTraceID retrieves the trace ID from the context
 func GetTraceID(ctx context.Context) (uint64, bool) {
-	id, ok := ctx.Value(traceIDKey{}).(uint64)
-	return id, ok
+	traceID, ok := ctx.Value(traceIDKey{}).(uint64)
+	return traceID, ok
 }
 
 // InfoContext logs an info message with trace ID if enabled

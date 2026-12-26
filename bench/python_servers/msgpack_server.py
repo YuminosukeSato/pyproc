@@ -36,63 +36,66 @@ class MessagePackRPCServer:
 
         while self.running:
             try:
-                conn, _ = self.sock.accept()
+                client_socket, _ = self.sock.accept()
                 # Handle each connection in a separate thread
-                thread = threading.Thread(target=self.handle_connection, args=(conn,))
-                thread.daemon = True
-                thread.start()
-            except Exception as e:
+                client_thread = threading.Thread(
+                    target=self.handle_connection,
+                    args=(client_socket,),
+                )
+                client_thread.daemon = True
+                client_thread.start()
+            except Exception as accept_error:
                 if self.running:
-                    print(f"Error accepting connection: {e}")
+                    print(f"Error accepting connection: {accept_error}")
 
     def handle_connection(self, conn):
         """Handle a client connection."""
         try:
             while True:
                 # Read length prefix (4 bytes)
-                length_data = self.recv_exact(conn, 4)
-                if not length_data:
+                length_prefix = self.recv_exact(conn, 4)
+                if not length_prefix:
                     break
 
                 # Unpack message length
-                msg_length = struct.unpack(">I", length_data)[0]
+                frame_size = struct.unpack(">I", length_prefix)[0]
 
                 # Read message data
-                msg_data = self.recv_exact(conn, msg_length)
-                if not msg_data:
+                encoded_request = self.recv_exact(conn, frame_size)
+                if not encoded_request:
                     break
 
                 # Process request
-                response = self.process_request(msg_data)
+                response = self.process_request(encoded_request)
 
                 # Send response
                 self.send_message(conn, response)
-        except Exception as e:
-            print(f"Error handling connection: {e}")
+        except Exception as connection_error:
+            print(f"Error handling connection: {connection_error}")
         finally:
             conn.close()
 
     def recv_exact(self, conn, n):
         """Receive exactly n bytes from connection."""
-        data = b""
-        while len(data) < n:
-            chunk = conn.recv(n - len(data))
+        received_bytes = b""
+        while len(received_bytes) < n:
+            chunk = conn.recv(n - len(received_bytes))
             if not chunk:
                 return None
-            data += chunk
-        return data
+            received_bytes += chunk
+        return received_bytes
 
     def send_message(self, conn, message):
         """Send a MessagePack message with length prefix."""
         # Pack the message
-        data = msgpack.packb(message)
+        encoded_message = msgpack.packb(message)
 
         # Send length prefix
-        length_data = struct.pack(">I", len(data))
-        conn.sendall(length_data)
+        length_prefix = struct.pack(">I", len(encoded_message))
+        conn.sendall(length_prefix)
 
         # Send message data
-        conn.sendall(data)
+        conn.sendall(encoded_message)
 
     def process_request(self, data):
         """Process a MessagePack-RPC request and return a response."""
@@ -104,27 +107,27 @@ class MessagePackRPCServer:
             if not isinstance(request, list) or len(request) != 4:
                 return self.error_response(0, "Invalid request format")
 
-            msg_type, msg_id, method, params = request
+            message_type, message_id, method_name, method_params = request
 
             # Check message type (0 = request)
-            if msg_type != 0:
-                return self.error_response(msg_id, "Invalid message type")
+            if message_type != 0:
+                return self.error_response(message_id, "Invalid message type")
 
             # Check if method exists
-            if method not in METHODS:
-                return self.error_response(msg_id, f"Method not found: {method}")
+            if method_name not in METHODS:
+                return self.error_response(message_id, f"Method not found: {method_name}")
 
             try:
                 # Call the method
-                result = METHODS[method](params)
+                method_result = METHODS[method_name](method_params)
 
                 # Return success response [type, msgid, error, result]
-                return [1, msg_id, None, result]
-            except Exception as e:
+                return [1, message_id, None, method_result]
+            except Exception as method_error:
                 # Return error response
-                return self.error_response(msg_id, f"Internal error: {str(e)}")
-        except Exception as e:
-            return self.error_response(0, f"Failed to process request: {str(e)}")
+                return self.error_response(message_id, f"Internal error: {str(method_error)}")
+        except Exception as request_error:
+            return self.error_response(0, f"Failed to process request: {str(request_error)}")
 
     def error_response(self, msg_id, error):
         """Create an error response."""
@@ -147,13 +150,13 @@ def main():
         sys.exit(1)
 
     socket_path = sys.argv[1]
-    server = MessagePackRPCServer(socket_path)
+    msgpack_server = MessagePackRPCServer(socket_path)
 
     try:
-        server.start()
+        msgpack_server.start()
     except KeyboardInterrupt:
         print("\nShutting down MessagePack-RPC server...")
-        server.stop()
+        msgpack_server.stop()
 
 
 if __name__ == "__main__":

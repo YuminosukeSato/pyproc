@@ -24,12 +24,12 @@ type PredictResponse struct {
 }
 
 func main() {
-	if err := run(context.Background()); err != nil {
+	if err := runPrediction(context.Background()); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context) error {
+func runPrediction(ctx context.Context) error {
 	// Keep the worker sockets in a directory only this user can access
 	socketDir, err := os.MkdirTemp("", "{{.ProjectName}}-")
 	if err != nil {
@@ -61,15 +61,15 @@ func run(ctx context.Context) error {
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	req := PredictRequest{Text: "This is a sample text for prediction"}
-	var resp PredictResponse
-	if err := pool.Call(callCtx, "predict", req, &resp); err != nil {
+	predictionRequest := PredictRequest{Text: "This is a sample text for prediction"}
+	var predictionResponse PredictResponse
+	if err := pool.Call(callCtx, "predict", predictionRequest, &predictionResponse); err != nil {
 		return fmt.Errorf("prediction failed: %w", err)
 	}
 
 	fmt.Printf("Prediction result:\n")
-	fmt.Printf("  Score: %.2f\n", resp.Score)
-	fmt.Printf("  Confidence: %.2f%%\n", resp.Confidence*100)
-	fmt.Printf("  Label: %s\n", resp.Label)
+	fmt.Printf("  Score: %.2f\n", predictionResponse.Score)
+	fmt.Printf("  Confidence: %.2f%%\n", predictionResponse.Confidence*100)
+	fmt.Printf("  Label: %s\n", predictionResponse.Label)
 	return nil
 }

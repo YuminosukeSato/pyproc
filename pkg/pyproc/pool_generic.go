@@ -157,7 +157,7 @@ func (tp *TypedPool[TIn, TOut]) Health() HealthStatus {
 //
 //	// Batch call - parallel execution
 //	inputs := []Request{{Value: 1}, {Value: 2}, {Value: 3}}
-//	responses, errors := predictClient.BatchCall(ctx, inputs)
+//	responses, callErrors := predictClient.BatchCall(ctx, inputs)
 type TypedWorkerClient[TIn any, TOut any] struct {
 	pool   *Pool
 	method string
@@ -185,62 +185,62 @@ func (tc *TypedWorkerClient[TIn, TOut]) Call(ctx context.Context, input TIn) (TO
 // Example:
 //
 //	inputs := []Request{{Value: 1}, {Value: 2}, {Value: 3}}
-//	results, errors := client.BatchCall(ctx, inputs)
+//	results, callErrors := client.BatchCall(ctx, inputs)
 //	for i := range inputs {
-//	    if errors[i] != nil {
-//	        log.Printf("Request %d failed: %v", i, errors[i])
+//	    if callErrors[i] != nil {
+//	        log.Printf("Request %d failed: %v", i, callErrors[i])
 //	        continue
 //	    }
 //	    log.Printf("Result %d: %v", i, results[i])
 //	}
 func (tc *TypedWorkerClient[TIn, TOut]) BatchCall(ctx context.Context, inputs []TIn) ([]TOut, []error) {
-	results := make([]TOut, len(inputs))
-	errors := make([]error, len(inputs))
+	outputs := make([]TOut, len(inputs))
+	callErrors := make([]error, len(inputs))
 	if len(inputs) == 0 {
-		return results, errors
+		return outputs, callErrors
 	}
-	start := time.Now()
+	batchStartedAt := time.Now()
 
 	// Use goroutines for parallel execution
-	type result struct {
-		index  int
-		output TOut
-		err    error
+	type callResult struct {
+		inputIndex int
+		output     TOut
+		err        error
 	}
 
-	resultCh := make(chan result, len(inputs))
+	completedCalls := make(chan callResult, len(inputs))
 
-	for i, input := range inputs {
-		go func(idx int, in TIn) {
-			out, err := tc.Call(ctx, in)
-			resultCh <- result{index: idx, output: out, err: err}
-		}(i, input)
+	for inputIndex, batchInput := range inputs {
+		go func(index int, input TIn) {
+			output, err := tc.Call(ctx, input)
+			completedCalls <- callResult{inputIndex: index, output: output, err: err}
+		}(inputIndex, batchInput)
 	}
 
 	// Collect results, but stop waiting if ctx is done.
-	completed := make([]bool, len(inputs))
-	remaining := len(inputs)
-	for remaining > 0 {
+	received := make([]bool, len(inputs))
+	pendingCount := len(inputs)
+	for pendingCount > 0 {
 		select {
-		case res := <-resultCh:
-			if !completed[res.index] {
-				results[res.index] = res.output
-				errors[res.index] = res.err
-				completed[res.index] = true
-				remaining--
+		case result := <-completedCalls:
+			if !received[result.inputIndex] {
+				outputs[result.inputIndex] = result.output
+				callErrors[result.inputIndex] = result.err
+				received[result.inputIndex] = true
+				pendingCount--
 			}
 		case <-ctx.Done():
-			timeoutErr := timeoutErrorForContext(ctx, start)
-			for i := range inputs {
-				if !completed[i] {
-					errors[i] = timeoutErr
+			contextErr := timeoutErrorForContext(ctx, batchStartedAt)
+			for inputIndex := range inputs {
+				if !received[inputIndex] {
+					callErrors[inputIndex] = contextErr
 				}
 			}
-			return results, errors
+			return outputs, callErrors
 		}
 	}
 
-	return results, errors
+	return outputs, callErrors
 }
 
 // Example usage types for common patterns

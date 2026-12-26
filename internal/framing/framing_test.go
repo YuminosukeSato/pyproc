@@ -10,14 +10,14 @@ import (
 )
 
 func TestFramer_WriteMessage(t *testing.T) {
-	tests := []struct {
+	requestCases := []struct {
 		name    string
-		req     *protocol.Request
+		request *protocol.Request
 		wantErr bool
 	}{
 		{
 			name: "simple request",
-			req: &protocol.Request{
+			request: &protocol.Request{
 				ID:     1,
 				Method: "echo",
 				Body:   []byte(`{"message":"hello"}`),
@@ -26,7 +26,7 @@ func TestFramer_WriteMessage(t *testing.T) {
 		},
 		{
 			name: "empty body request",
-			req: &protocol.Request{
+			request: &protocol.Request{
 				ID:     2,
 				Method: "ping",
 				Body:   []byte(`{}`),
@@ -35,7 +35,7 @@ func TestFramer_WriteMessage(t *testing.T) {
 		},
 		{
 			name: "large body request",
-			req: &protocol.Request{
+			request: &protocol.Request{
 				ID:     3,
 				Method: "process",
 				Body:   []byte(`{"data":"` + "x" + `"}`),
@@ -44,41 +44,41 @@ func TestFramer_WriteMessage(t *testing.T) {
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var buf bytes.Buffer
-			framer := NewFramer(&buf)
+	for _, testCase := range requestCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			var stream bytes.Buffer
+			framer := NewFramer(&stream)
 
 			// Marshal the request
-			data, err := tt.req.Marshal()
+			encodedRequest, err := testCase.request.Marshal()
 			if err != nil {
 				t.Fatalf("failed to marshal request: %v", err)
 			}
 
 			// Write the message
-			err = framer.WriteMessage(data)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("WriteMessage() error = %v, wantErr %v", err, tt.wantErr)
+			err = framer.WriteMessage(encodedRequest)
+			if (err != nil) != testCase.wantErr {
+				t.Errorf("WriteMessage() error = %v, wantErr %v", err, testCase.wantErr)
 				return
 			}
 
-			if !tt.wantErr {
+			if !testCase.wantErr {
 				// Verify the frame structure
-				written := buf.Bytes()
-				if len(written) < 4 {
+				encodedFrame := stream.Bytes()
+				if len(encodedFrame) < 4 {
 					t.Fatal("frame too short")
 				}
 
 				// Check length header
-				lengthBytes := written[:4]
-				length := binary.BigEndian.Uint32(lengthBytes)
-				if int(length) != len(data) {
-					t.Errorf("length mismatch: header=%d, actual=%d", length, len(data))
+				lengthPrefix := encodedFrame[:4]
+				declaredSize := binary.BigEndian.Uint32(lengthPrefix)
+				if int(declaredSize) != len(encodedRequest) {
+					t.Errorf("length mismatch: header=%d, actual=%d", declaredSize, len(encodedRequest))
 				}
 
 				// Check payload
-				payload := written[4:]
-				if !bytes.Equal(payload, data) {
+				payload := encodedFrame[4:]
+				if !bytes.Equal(payload, encodedRequest) {
 					t.Error("payload mismatch")
 				}
 			}
@@ -87,14 +87,14 @@ func TestFramer_WriteMessage(t *testing.T) {
 }
 
 func TestFramer_ReadMessage(t *testing.T) {
-	tests := []struct {
-		name    string
-		resp    *protocol.Response
-		wantErr bool
+	responseCases := []struct {
+		name     string
+		response *protocol.Response
+		wantErr  bool
 	}{
 		{
 			name: "simple response",
-			resp: &protocol.Response{
+			response: &protocol.Response{
 				ID:   1,
 				OK:   true,
 				Body: []byte(`{"result":"success"}`),
@@ -103,7 +103,7 @@ func TestFramer_ReadMessage(t *testing.T) {
 		},
 		{
 			name: "error response",
-			resp: &protocol.Response{
+			response: &protocol.Response{
 				ID:       2,
 				OK:       false,
 				ErrorMsg: "something went wrong",
@@ -112,42 +112,42 @@ func TestFramer_ReadMessage(t *testing.T) {
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for _, testCase := range responseCases {
+		t.Run(testCase.name, func(t *testing.T) {
 			// Marshal the response
-			data, err := tt.resp.Marshal()
+			encodedResponse, err := testCase.response.Marshal()
 			if err != nil {
 				t.Fatalf("failed to marshal response: %v", err)
 			}
 
 			// Create a frame with the response
-			var buf bytes.Buffer
-			framer := NewFramer(&buf)
-			if err := framer.WriteMessage(data); err != nil {
+			var stream bytes.Buffer
+			writer := NewFramer(&stream)
+			if err := writer.WriteMessage(encodedResponse); err != nil {
 				t.Fatalf("failed to write message: %v", err)
 			}
 
 			// Read the message back
-			readFramer := NewFramer(&buf)
-			msg, err := readFramer.ReadMessage()
-			if (err != nil) != tt.wantErr {
-				t.Errorf("ReadMessage() error = %v, wantErr %v", err, tt.wantErr)
+			reader := NewFramer(&stream)
+			receivedPayload, err := reader.ReadMessage()
+			if (err != nil) != testCase.wantErr {
+				t.Errorf("ReadMessage() error = %v, wantErr %v", err, testCase.wantErr)
 				return
 			}
 
-			if !tt.wantErr {
+			if !testCase.wantErr {
 				// Verify the read message matches original
-				if !bytes.Equal(msg, data) {
+				if !bytes.Equal(receivedPayload, encodedResponse) {
 					t.Error("read message doesn't match original")
 				}
 
 				// Verify we can unmarshal it back
-				var resp protocol.Response
-				if err := resp.Unmarshal(msg); err != nil {
+				var decodedResponse protocol.Response
+				if err := decodedResponse.Unmarshal(receivedPayload); err != nil {
 					t.Errorf("failed to unmarshal response: %v", err)
 				}
-				if resp.ID != tt.resp.ID {
-					t.Errorf("ID mismatch: got=%d, want=%d", resp.ID, tt.resp.ID)
+				if decodedResponse.ID != testCase.response.ID {
+					t.Errorf("ID mismatch: got=%d, want=%d", decodedResponse.ID, testCase.response.ID)
 				}
 			}
 		})
@@ -155,13 +155,13 @@ func TestFramer_ReadMessage(t *testing.T) {
 }
 
 func TestFramer_MaxFrameSize(t *testing.T) {
-	var buf bytes.Buffer
-	maxSize := 100
-	framer := NewFramerWithMaxSize(&buf, maxSize)
+	var stream bytes.Buffer
+	maxPayloadSize := 100
+	framer := NewFramerWithMaxSize(&stream, maxPayloadSize)
 
 	// Try to write a message larger than max size
-	largeData := make([]byte, maxSize+1)
-	err := framer.WriteMessage(largeData)
+	oversizedPayload := make([]byte, maxPayloadSize+1)
+	err := framer.WriteMessage(oversizedPayload)
 	if err == nil {
 		t.Error("expected error for oversized message")
 	}
@@ -169,68 +169,68 @@ func TestFramer_MaxFrameSize(t *testing.T) {
 
 func TestFramer_PartialRead(t *testing.T) {
 	// Create a valid frame
-	req := &protocol.Request{
+	request := &protocol.Request{
 		ID:     1,
 		Method: "test",
 		Body:   []byte(`{"test":true}`),
 	}
-	data, _ := req.Marshal()
+	encodedRequest, _ := request.Marshal()
 
-	var fullBuf bytes.Buffer
-	framer := NewFramer(&fullBuf)
-	_ = framer.WriteMessage(data)
+	var stream bytes.Buffer
+	writer := NewFramer(&stream)
+	_ = writer.WriteMessage(encodedRequest)
 
 	// Simulate partial read by creating a reader that returns data in chunks
-	fullData := fullBuf.Bytes()
-	pr := &partialReader{
-		data:      fullData,
-		chunkSize: 10, // Read 10 bytes at a time
+	encodedFrame := stream.Bytes()
+	chunkedStream := &chunkedReader{
+		encodedFrame: encodedFrame,
+		chunkSize:    10, // Read 10 bytes at a time
 	}
 
-	readFramer := NewFramer(pr)
-	msg, err := readFramer.ReadMessage()
+	reader := NewFramer(chunkedStream)
+	receivedPayload, err := reader.ReadMessage()
 	if err != nil {
 		t.Fatalf("failed to read message: %v", err)
 	}
 
-	if !bytes.Equal(msg, data) {
+	if !bytes.Equal(receivedPayload, encodedRequest) {
 		t.Error("partial read resulted in corrupted message")
 	}
 }
 
-// partialReader simulates reading data in small chunks
-type partialReader struct {
-	data      []byte
-	offset    int
-	chunkSize int
+// chunkedReader simulates reading data in small chunks
+type chunkedReader struct {
+	encodedFrame []byte
+	offset       int
+	chunkSize    int
 }
 
-func (r *partialReader) Read(p []byte) (n int, err error) {
-	if r.offset >= len(r.data) {
+func (r *chunkedReader) Read(destination []byte) (n int, err error) {
+	if r.offset >= len(r.encodedFrame) {
 		return 0, io.EOF
 	}
 
-	remaining := len(r.data) - r.offset
-	toRead := r.chunkSize
-	if toRead > remaining {
-		toRead = remaining
+	remainingBytes := len(r.encodedFrame) - r.offset
+	readSize := r.chunkSize
+	if readSize > remainingBytes {
+		readSize = remainingBytes
 	}
-	if toRead > len(p) {
-		toRead = len(p)
+	if readSize > len(destination) {
+		readSize = len(destination)
 	}
 
-	copy(p, r.data[r.offset:r.offset+toRead])
-	r.offset += toRead
-	return toRead, nil
+	copy(destination, r.encodedFrame[r.offset:r.offset+readSize])
+	r.offset += readSize
+	return readSize, nil
 }
 
-func (r *partialReader) Write(_ []byte) (n int, err error) {
+func (r *chunkedReader) Write(_ []byte) (n int, err error) {
 	return 0, io.ErrClosedPipe
 }
 
 func TestFramer_ReadMessage_EOF(t *testing.T) {
-	buf := &bytes.Buffer{}
-	framer := NewFramer(buf)
+	stream := &bytes.Buffer{}
+	framer := NewFramer(stream)
 	_, err := framer.ReadMessage()
 	if err != io.EOF {
 		t.Errorf("expected io.EOF, got %v", err)
@@ -238,12 +238,12 @@ func TestFramer_ReadMessage_EOF(t *testing.T) {
 }
 
 func TestFramer_ReadMessage_FrameTooLarge(t *testing.T) {
-	var buf bytes.Buffer
-	lengthBuf := make([]byte, 4)
-	binary.BigEndian.PutUint32(lengthBuf, DefaultMaxFrameSize+1)
-	buf.Write(lengthBuf)
+	var stream bytes.Buffer
+	lengthPrefix := make([]byte, 4)
+	binary.BigEndian.PutUint32(lengthPrefix, DefaultMaxFrameSize+1)
+	stream.Write(lengthPrefix)
 
-	framer := NewFramer(&buf)
+	framer := NewFramer(&stream)
 	_, err := framer.ReadMessage()
 	if err == nil {
 		t.Error("expected error for oversized frame")
@@ -251,17 +251,17 @@ func TestFramer_ReadMessage_FrameTooLarge(t *testing.T) {
 }
 
 func TestUnmarshalFrame_TooShort(t *testing.T) {
-	data := make([]byte, FrameHeaderSize-1)
-	_, err := UnmarshalFrame(data)
+	encodedFrame := make([]byte, FrameHeaderSize-1)
+	_, err := UnmarshalFrame(encodedFrame)
 	if err == nil {
 		t.Error("expected error for short frame")
 	}
 }
 
 func TestUnmarshalFrame_InvalidMagic(t *testing.T) {
-	data := make([]byte, FrameHeaderSize)
-	data[0], data[1] = 0x00, 0x00
-	_, err := UnmarshalFrame(data)
+	encodedFrame := make([]byte, FrameHeaderSize)
+	encodedFrame[0], encodedFrame[1] = 0x00, 0x00
+	_, err := UnmarshalFrame(encodedFrame)
 	if err == nil {
 		t.Error("expected error for invalid magic")
 	}
@@ -269,9 +269,9 @@ func TestUnmarshalFrame_InvalidMagic(t *testing.T) {
 
 func TestUnmarshalFrame_LengthMismatch(t *testing.T) {
 	frame := NewFrame(1, []byte("test"))
-	data := frame.Marshal()
-	data = append(data, 0x00)
-	_, err := UnmarshalFrame(data)
+	encodedFrame := frame.Marshal()
+	encodedFrame = append(encodedFrame, 0x00)
+	_, err := UnmarshalFrame(encodedFrame)
 	if err == nil {
 		t.Error("expected error for length mismatch")
 	}
@@ -279,17 +279,17 @@ func TestUnmarshalFrame_LengthMismatch(t *testing.T) {
 
 func TestUnmarshalFrame_CRCMismatch(t *testing.T) {
 	frame := NewFrame(1, []byte("test"))
-	data := frame.Marshal()
-	data[len(data)-1] ^= 0xFF
-	_, err := UnmarshalFrame(data)
+	encodedFrame := frame.Marshal()
+	encodedFrame[len(encodedFrame)-1] ^= 0xFF
+	_, err := UnmarshalFrame(encodedFrame)
 	if err == nil {
 		t.Error("expected error for CRC mismatch")
 	}
 }
 
 func TestWriteFrame_NonEnhancedMode(t *testing.T) {
-	var buf bytes.Buffer
-	framer := NewFramer(&buf)
+	var stream bytes.Buffer
+	framer := NewFramer(&stream)
 	frame := NewFrame(1, []byte("test"))
 	if err := framer.WriteFrame(frame); err != nil {
 		t.Errorf("WriteFrame failed: %v", err)
@@ -297,8 +297,8 @@ func TestWriteFrame_NonEnhancedMode(t *testing.T) {
 }
 
 func TestWriteFrame_EnhancedMode(t *testing.T) {
-	var buf bytes.Buffer
-	framer := NewEnhancedFramer(&buf)
+	var stream bytes.Buffer
+	framer := NewEnhancedFramer(&stream)
 	frame := NewFrame(1, []byte("test"))
 	if err := framer.WriteFrame(frame); err != nil {
 		t.Errorf("WriteFrame failed: %v", err)
@@ -306,9 +306,9 @@ func TestWriteFrame_EnhancedMode(t *testing.T) {
 }
 
 func TestWriteFrame_EnhancedMode_TooLarge(t *testing.T) {
-	var buf bytes.Buffer
-	framer := NewFramerWithMaxSize(&buf, 10)
-	framer.enhancedMode = true
+	var stream bytes.Buffer
+	framer := NewFramerWithMaxSize(&stream, 10)
+	framer.useEnhancedHeader = true
 	frame := NewFrame(1, make([]byte, 100))
 	if err := framer.WriteFrame(frame); err == nil {
 		t.Error("expected error for oversized payload")
@@ -316,11 +316,11 @@ func TestWriteFrame_EnhancedMode_TooLarge(t *testing.T) {
 }
 
 func TestReadFrame_NonEnhancedMode(t *testing.T) {
-	var buf bytes.Buffer
-	writer := NewFramer(&buf)
+	var stream bytes.Buffer
+	writer := NewFramer(&stream)
 	_ = writer.WriteMessage([]byte("test"))
 
-	reader := NewFramer(&buf)
+	reader := NewFramer(&stream)
 	frame, err := reader.ReadFrame()
 	if err != nil {
 		t.Fatalf("ReadFrame failed: %v", err)
@@ -331,24 +331,24 @@ func TestReadFrame_NonEnhancedMode(t *testing.T) {
 }
 
 func TestReadFrame_EnhancedMode(t *testing.T) {
-	var buf bytes.Buffer
-	writer := NewEnhancedFramer(&buf)
+	var stream bytes.Buffer
+	writer := NewEnhancedFramer(&stream)
 	frame := NewFrame(42, []byte("hello"))
 	_ = writer.WriteFrame(frame)
 
-	reader := NewEnhancedFramer(&buf)
-	readFrame, err := reader.ReadFrame()
+	reader := NewEnhancedFramer(&stream)
+	receivedFrame, err := reader.ReadFrame()
 	if err != nil {
 		t.Fatalf("ReadFrame failed: %v", err)
 	}
-	if readFrame.Header.RequestID != 42 {
-		t.Errorf("unexpected request ID: %d", readFrame.Header.RequestID)
+	if receivedFrame.Header.RequestID != 42 {
+		t.Errorf("unexpected request ID: %d", receivedFrame.Header.RequestID)
 	}
 }
 
 func TestReadFrame_EnhancedMode_EOF(t *testing.T) {
-	buf := &bytes.Buffer{}
-	framer := NewEnhancedFramer(buf)
+	stream := &bytes.Buffer{}
+	framer := NewEnhancedFramer(stream)
 	_, err := framer.ReadFrame()
 	if err != io.EOF {
 		t.Errorf("expected io.EOF, got %v", err)
@@ -356,22 +356,22 @@ func TestReadFrame_EnhancedMode_EOF(t *testing.T) {
 }
 
 func TestReadFrame_EnhancedMode_InvalidMagic(t *testing.T) {
-	var buf bytes.Buffer
-	buf.Write([]byte{0x00, 0x00})
-	framer := NewEnhancedFramer(&buf)
+	var stream bytes.Buffer
+	stream.Write([]byte{0x00, 0x00})
+	framer := NewEnhancedFramer(&stream)
 	_, err := framer.ReadFrame()
 	if err == nil {
 		t.Error("expected error for invalid magic")
 	}
 }
 
-type errorWriter struct{}
+type failingStream struct{}
 
-func (e *errorWriter) Write(_ []byte) (int, error) { return 0, io.ErrShortWrite }
-func (e *errorWriter) Read(_ []byte) (int, error)  { return 0, io.ErrUnexpectedEOF }
+func (e *failingStream) Write(_ []byte) (int, error) { return 0, io.ErrShortWrite }
+func (e *failingStream) Read(_ []byte) (int, error)  { return 0, io.ErrUnexpectedEOF }
 
 func TestWriteMessage_WriteError(t *testing.T) {
-	framer := NewFramer(&errorWriter{})
+	framer := NewFramer(&failingStream{})
 	err := framer.WriteMessage([]byte("test"))
 	if err == nil {
 		t.Error("expected write error")
@@ -379,7 +379,7 @@ func TestWriteMessage_WriteError(t *testing.T) {
 }
 
 func TestWriteFrame_WriteError(t *testing.T) {
-	framer := NewEnhancedFramer(&errorWriter{})
+	framer := NewEnhancedFramer(&failingStream{})
 	frame := NewFrame(1, []byte("test"))
 	err := framer.WriteFrame(frame)
 	if err == nil {
@@ -388,13 +388,13 @@ func TestWriteFrame_WriteError(t *testing.T) {
 }
 
 func TestReadMessage_ReadDataError(t *testing.T) {
-	var buf bytes.Buffer
-	lengthBuf := make([]byte, 4)
-	binary.BigEndian.PutUint32(lengthBuf, 10)
-	buf.Write(lengthBuf)
-	buf.Write([]byte("short"))
+	var stream bytes.Buffer
+	lengthPrefix := make([]byte, 4)
+	binary.BigEndian.PutUint32(lengthPrefix, 10)
+	stream.Write(lengthPrefix)
+	stream.Write([]byte("short"))
 
-	framer := NewFramer(&buf)
+	framer := NewFramer(&stream)
 	_, err := framer.ReadMessage()
 	if err == nil {
 		t.Error("expected read data error")
@@ -402,10 +402,10 @@ func TestReadMessage_ReadDataError(t *testing.T) {
 }
 
 func TestReadFrame_EnhancedMode_HeaderReadError(t *testing.T) {
-	var buf bytes.Buffer
-	buf.Write([]byte{MagicByte1, MagicByte2})
+	var stream bytes.Buffer
+	stream.Write([]byte{MagicByte1, MagicByte2})
 
-	framer := NewEnhancedFramer(&buf)
+	framer := NewEnhancedFramer(&stream)
 	_, err := framer.ReadFrame()
 	if err == nil {
 		t.Error("expected header read error")
@@ -413,48 +413,48 @@ func TestReadFrame_EnhancedMode_HeaderReadError(t *testing.T) {
 }
 
 func TestReadFrame_EnhancedMode_FrameTooLarge(t *testing.T) {
-	var buf bytes.Buffer
-	buf.Write([]byte{MagicByte1, MagicByte2})
-	lengthBuf := make([]byte, 4)
-	binary.BigEndian.PutUint32(lengthBuf, DefaultMaxFrameSize+FrameHeaderSize+1)
-	buf.Write(lengthBuf)
-	buf.Write(make([]byte, 12))
+	var stream bytes.Buffer
+	stream.Write([]byte{MagicByte1, MagicByte2})
+	lengthPrefix := make([]byte, 4)
+	binary.BigEndian.PutUint32(lengthPrefix, DefaultMaxFrameSize+FrameHeaderSize+1)
+	stream.Write(lengthPrefix)
+	stream.Write(make([]byte, 12))
 
-	framer := NewEnhancedFramer(&buf)
+	framer := NewEnhancedFramer(&stream)
 	_, err := framer.ReadFrame()
 	if err == nil {
 		t.Error("expected frame too large error")
 	}
 }
 
-type lengthOnlyWriter struct {
-	written int
+type prefixOnlyWriter struct {
+	prefixBytesWritten int
 }
 
-func (w *lengthOnlyWriter) Write(p []byte) (int, error) {
-	if w.written == 0 {
-		w.written = len(p)
-		return len(p), nil
+func (w *prefixOnlyWriter) Write(chunk []byte) (int, error) {
+	if w.prefixBytesWritten == 0 {
+		w.prefixBytesWritten = len(chunk)
+		return len(chunk), nil
 	}
 	return 0, io.ErrShortWrite
 }
-func (w *lengthOnlyWriter) Read(_ []byte) (int, error) { return 0, io.EOF }
+func (w *prefixOnlyWriter) Read(_ []byte) (int, error) { return 0, io.EOF }
 
 func TestWriteMessage_DataWriteError(t *testing.T) {
-	framer := NewFramer(&lengthOnlyWriter{})
+	framer := NewFramer(&prefixOnlyWriter{})
 	err := framer.WriteMessage([]byte("test"))
 	if err == nil {
 		t.Error("expected data write error")
 	}
 }
 
-type lengthErrorReader struct{}
+type failingReader struct{}
 
-func (r *lengthErrorReader) Read(_ []byte) (int, error)  { return 0, io.ErrUnexpectedEOF }
-func (r *lengthErrorReader) Write(_ []byte) (int, error) { return 0, nil }
+func (r *failingReader) Read(_ []byte) (int, error)  { return 0, io.ErrUnexpectedEOF }
+func (r *failingReader) Write(_ []byte) (int, error) { return 0, nil }
 
 func TestReadMessage_LengthReadError(t *testing.T) {
-	framer := NewFramer(&lengthErrorReader{})
+	framer := NewFramer(&failingReader{})
 	_, err := framer.ReadMessage()
 	if err == nil || err == io.EOF {
 		t.Errorf("expected non-EOF read error, got %v", err)
@@ -462,14 +462,14 @@ func TestReadMessage_LengthReadError(t *testing.T) {
 }
 
 func TestReadFrame_EnhancedMode_PayloadReadError(t *testing.T) {
-	var buf bytes.Buffer
-	buf.Write([]byte{MagicByte1, MagicByte2})
-	lengthBuf := make([]byte, 4)
-	binary.BigEndian.PutUint32(lengthBuf, FrameHeaderSize+10)
-	buf.Write(lengthBuf)
-	buf.Write(make([]byte, 8))
+	var stream bytes.Buffer
+	stream.Write([]byte{MagicByte1, MagicByte2})
+	lengthPrefix := make([]byte, 4)
+	binary.BigEndian.PutUint32(lengthPrefix, FrameHeaderSize+10)
+	stream.Write(lengthPrefix)
+	stream.Write(make([]byte, 8))
 
-	framer := NewEnhancedFramer(&buf)
+	framer := NewEnhancedFramer(&stream)
 	_, err := framer.ReadFrame()
 	if err == nil {
 		t.Error("expected payload read error")
@@ -477,23 +477,23 @@ func TestReadFrame_EnhancedMode_PayloadReadError(t *testing.T) {
 }
 
 func TestReadFrame_EnhancedMode_EmptyPayload(t *testing.T) {
-	var buf bytes.Buffer
+	var stream bytes.Buffer
 	frame := NewFrame(1, []byte{})
-	writer := NewEnhancedFramer(&buf)
+	writer := NewEnhancedFramer(&stream)
 	_ = writer.WriteFrame(frame)
 
-	reader := NewEnhancedFramer(&buf)
-	readFrame, err := reader.ReadFrame()
+	reader := NewEnhancedFramer(&stream)
+	receivedFrame, err := reader.ReadFrame()
 	if err != nil {
 		t.Fatalf("ReadFrame failed: %v", err)
 	}
-	if len(readFrame.Payload) != 0 {
-		t.Errorf("expected empty payload, got %d bytes", len(readFrame.Payload))
+	if len(receivedFrame.Payload) != 0 {
+		t.Errorf("expected empty payload, got %d bytes", len(receivedFrame.Payload))
 	}
 }
 
 func TestReadFrame_NonEnhancedMode_Error(t *testing.T) {
-	framer := NewFramer(&errorWriter{})
+	framer := NewFramer(&failingStream{})
 	_, err := framer.ReadFrame()
 	if err == nil {
 		t.Error("expected read error")
@@ -501,37 +501,37 @@ func TestReadFrame_NonEnhancedMode_Error(t *testing.T) {
 }
 
 func TestReadFrame_EnhancedMode_MagicReadError(t *testing.T) {
-	framer := NewEnhancedFramer(&lengthErrorReader{})
+	framer := NewEnhancedFramer(&failingReader{})
 	_, err := framer.ReadFrame()
 	if err == nil || err == io.EOF {
 		t.Errorf("expected non-EOF magic read error, got %v", err)
 	}
 }
 
-type phaseReader struct {
-	phase int
+type truncatedPayloadReader struct {
+	readStep int
 }
 
-func (r *phaseReader) Read(p []byte) (int, error) {
-	switch r.phase {
+func (r *truncatedPayloadReader) Read(destination []byte) (int, error) {
+	switch r.readStep {
 	case 0:
-		p[0], p[1] = MagicByte1, MagicByte2
-		r.phase++
+		destination[0], destination[1] = MagicByte1, MagicByte2
+		r.readStep++
 		return 2, nil
 	case 1:
-		header := make([]byte, FrameHeaderSize-2)
-		binary.BigEndian.PutUint32(header[0:4], FrameHeaderSize+10)
-		copy(p, header)
-		r.phase++
+		remainingHeader := make([]byte, FrameHeaderSize-2)
+		binary.BigEndian.PutUint32(remainingHeader[0:4], FrameHeaderSize+10)
+		copy(destination, remainingHeader)
+		r.readStep++
 		return FrameHeaderSize - 2, nil
 	default:
 		return 0, io.ErrUnexpectedEOF
 	}
 }
-func (r *phaseReader) Write(_ []byte) (int, error) { return 0, nil }
+func (r *truncatedPayloadReader) Write(_ []byte) (int, error) { return 0, nil }
 
 func TestReadFrame_EnhancedMode_PayloadReadErrorActual(t *testing.T) {
-	framer := NewEnhancedFramer(&phaseReader{})
+	framer := NewEnhancedFramer(&truncatedPayloadReader{})
 	_, err := framer.ReadFrame()
 	if err == nil {
 		t.Error("expected payload read error")

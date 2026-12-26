@@ -29,9 +29,9 @@ class CancellationManager:
 
     def __init__(self) -> None:
         """Initialize the cancellation manager."""
-        self._active_requests: dict[int, threading.Event] = {}
-        self._lock = threading.RLock()
-        self._cleanup_callbacks: dict[int, list[Callable]] = {}
+        self._cancel_events_by_request: dict[int, threading.Event] = {}
+        self._request_lock = threading.RLock()
+        self._cleanup_callbacks_by_request: dict[int, list[Callable]] = {}
 
     def register_request(self, request_id: int) -> threading.Event:
         """Register a new request and return its cancellation event.
@@ -43,13 +43,13 @@ class CancellationManager:
             Threading event that will be set when the request is cancelled
 
         """
-        with self._lock:
-            if request_id in self._active_requests:
+        with self._request_lock:
+            if request_id in self._cancel_events_by_request:
                 logger.warning(f"Request {request_id} already registered, replacing")
 
             cancel_event = threading.Event()
-            self._active_requests[request_id] = cancel_event
-            self._cleanup_callbacks[request_id] = []
+            self._cancel_events_by_request[request_id] = cancel_event
+            self._cleanup_callbacks_by_request[request_id] = []
 
             logger.debug(f"Registered request {request_id}")
             return cancel_event
@@ -61,18 +61,21 @@ class CancellationManager:
             request_id: Unique identifier for the request
 
         """
-        with self._lock:
-            if request_id in self._active_requests:
-                del self._active_requests[request_id]
+        with self._request_lock:
+            if request_id in self._cancel_events_by_request:
+                del self._cancel_events_by_request[request_id]
 
                 # Run and clear cleanup callbacks
-                if request_id in self._cleanup_callbacks:
-                    callbacks = self._cleanup_callbacks.pop(request_id)
-                    for callback in callbacks:
+                if request_id in self._cleanup_callbacks_by_request:
+                    cleanup_callbacks = self._cleanup_callbacks_by_request.pop(request_id)
+                    for cleanup in cleanup_callbacks:
                         try:
-                            callback()
-                        except Exception as e:
-                            logger.error(f"Cleanup callback failed for request {request_id}: {e}")
+                            cleanup()
+                        except Exception as cleanup_error:
+                            logger.error(
+                                f"Cleanup callback failed for request {request_id}: "
+                                f"{cleanup_error}",
+                            )
 
                 logger.debug(f"Unregistered request {request_id}")
 
@@ -87,9 +90,9 @@ class CancellationManager:
             True if the request was found and cancelled, False otherwise
 
         """
-        with self._lock:
-            if request_id in self._active_requests:
-                cancel_event = self._active_requests[request_id]
+        with self._request_lock:
+            if request_id in self._cancel_events_by_request:
+                cancel_event = self._cancel_events_by_request[request_id]
                 if not cancel_event.is_set():
                     cancel_event.set()
                     logger.info(f"Cancelled request {request_id}: {reason}")
@@ -109,9 +112,9 @@ class CancellationManager:
             True if the request is cancelled, False otherwise
 
         """
-        with self._lock:
-            if request_id in self._active_requests:
-                return self._active_requests[request_id].is_set()
+        with self._request_lock:
+            if request_id in self._cancel_events_by_request:
+                return self._cancel_events_by_request[request_id].is_set()
             return False
 
     def add_cleanup_callback(self, request_id: int, callback: Callable) -> None:
@@ -122,9 +125,9 @@ class CancellationManager:
             callback: Function to call during cleanup
 
         """
-        with self._lock:
-            if request_id in self._cleanup_callbacks:
-                self._cleanup_callbacks[request_id].append(callback)
+        with self._request_lock:
+            if request_id in self._cleanup_callbacks_by_request:
+                self._cleanup_callbacks_by_request[request_id].append(callback)
 
     @contextmanager
     def track_request(self, request_id: int):
@@ -189,8 +192,8 @@ def make_cancellable(func: Callable[..., Any]) -> Callable[[dict[str, Any], thre
         # Function doesn't support cancellation, just call it
         return func(request)
 
-    func_name = getattr(func, "__name__", wrapper.__name__)
-    wrapper.__name__ = func_name
+    original_name = getattr(func, "__name__", wrapper.__name__)
+    wrapper.__name__ = original_name
     wrapper.__doc__ = getattr(func, "__doc__", wrapper.__doc__)
     return wrapper
 

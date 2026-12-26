@@ -15,12 +15,12 @@ func BenchmarkPool_Call_NoTracing(b *testing.B) {
 	defer func() { _ = pool.Shutdown(context.Background()) }()
 
 	ctx := context.Background()
-	req := map[string]interface{}{"value": 42}
-	var resp map[string]interface{}
+	predictionRequest := map[string]interface{}{"value": 42}
+	var predictionResponse map[string]interface{}
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if err := pool.Call(ctx, "predict", req, &resp); err != nil {
+		if err := pool.Call(ctx, "predict", predictionRequest, &predictionResponse); err != nil {
 			b.Fatalf("call failed: %v", err)
 		}
 	}
@@ -30,24 +30,24 @@ func BenchmarkPool_Call_NoTracing(b *testing.B) {
 // but tracing is disabled (no-op tracer). Overhead should be <1%.
 func BenchmarkPool_Call_TracingDisabled(b *testing.B) {
 	// Initialize OTel SDK with no-op tracer provider
-	_, shutdown := telemetry.NewProvider(telemetry.Config{
+	_, shutdownTracer := telemetry.NewProvider(telemetry.Config{
 		ServiceName: "bench-disabled",
 		Enabled:     false, // No-op mode
 	})
 	defer func() {
-		_ = shutdown(context.Background()) //nolint:errcheck
+		_ = shutdownTracer(context.Background()) //nolint:errcheck
 	}()
 
 	pool := createTestPool(b, 4, "/tmp/bench-otel-disabled")
 	defer func() { _ = pool.Shutdown(context.Background()) }()
 
 	ctx := context.Background()
-	req := map[string]interface{}{"value": 42}
-	var resp map[string]interface{}
+	predictionRequest := map[string]interface{}{"value": 42}
+	var predictionResponse map[string]interface{}
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if err := pool.Call(ctx, "predict", req, &resp); err != nil {
+		if err := pool.Call(ctx, "predict", predictionRequest, &predictionResponse); err != nil {
 			b.Fatalf("call failed: %v", err)
 		}
 	}
@@ -57,26 +57,26 @@ func BenchmarkPool_Call_TracingDisabled(b *testing.B) {
 // is enabled but sampling rate is 0%. Should be close to TracingDisabled.
 func BenchmarkPool_Call_TracingEnabled_NoSampling(b *testing.B) {
 	// Initialize OTel SDK with 0% sampling
-	_, shutdown := telemetry.NewProvider(telemetry.Config{
+	_, shutdownTracer := telemetry.NewProvider(telemetry.Config{
 		ServiceName:  "bench-0pct",
 		Enabled:      true,
 		SamplingRate: 0.0, // Never sample
 		ExporterType: "stdout",
 	})
 	defer func() {
-		_ = shutdown(context.Background()) //nolint:errcheck
+		_ = shutdownTracer(context.Background()) //nolint:errcheck
 	}()
 
 	pool := createTestPool(b, 4, "/tmp/bench-otel-0pct")
 	defer func() { _ = pool.Shutdown(context.Background()) }()
 
 	ctx := context.Background()
-	req := map[string]interface{}{"value": 42}
-	var resp map[string]interface{}
+	predictionRequest := map[string]interface{}{"value": 42}
+	var predictionResponse map[string]interface{}
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if err := pool.Call(ctx, "predict", req, &resp); err != nil {
+		if err := pool.Call(ctx, "predict", predictionRequest, &predictionResponse); err != nil {
 			b.Fatalf("call failed: %v", err)
 		}
 	}
@@ -86,26 +86,26 @@ func BenchmarkPool_Call_TracingEnabled_NoSampling(b *testing.B) {
 // This is the target production configuration. Overhead must be <3%.
 func BenchmarkPool_Call_TracingEnabled_1pctSampling(b *testing.B) {
 	// Initialize OTel SDK with 1% sampling
-	_, shutdown := telemetry.NewProvider(telemetry.Config{
+	_, shutdownTracer := telemetry.NewProvider(telemetry.Config{
 		ServiceName:  "bench-1pct",
 		Enabled:      true,
 		SamplingRate: 0.01, // 1% sampling
 		ExporterType: "stdout",
 	})
 	defer func() {
-		_ = shutdown(context.Background()) //nolint:errcheck
+		_ = shutdownTracer(context.Background()) //nolint:errcheck
 	}()
 
 	pool := createTestPool(b, 4, "/tmp/bench-otel-1pct")
 	defer func() { _ = pool.Shutdown(context.Background()) }()
 
 	ctx := context.Background()
-	req := map[string]interface{}{"value": 42}
-	var resp map[string]interface{}
+	predictionRequest := map[string]interface{}{"value": 42}
+	var predictionResponse map[string]interface{}
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if err := pool.Call(ctx, "predict", req, &resp); err != nil {
+		if err := pool.Call(ctx, "predict", predictionRequest, &predictionResponse); err != nil {
 			b.Fatalf("call failed: %v", err)
 		}
 	}
@@ -115,26 +115,26 @@ func BenchmarkPool_Call_TracingEnabled_1pctSampling(b *testing.B) {
 // This represents the worst-case scenario for overhead measurement.
 func BenchmarkPool_Call_TracingEnabled_100pctSampling(b *testing.B) {
 	// Initialize OTel SDK with 100% sampling
-	_, shutdown := telemetry.NewProvider(telemetry.Config{
+	_, shutdownTracer := telemetry.NewProvider(telemetry.Config{
 		ServiceName:  "bench-100pct",
 		Enabled:      true,
 		SamplingRate: 1.0, // 100% sampling
 		ExporterType: "stdout",
 	})
 	defer func() {
-		_ = shutdown(context.Background()) //nolint:errcheck
+		_ = shutdownTracer(context.Background()) //nolint:errcheck
 	}()
 
 	pool := createTestPool(b, 4, "/tmp/bench-otel-100pct")
 	defer func() { _ = pool.Shutdown(context.Background()) }()
 
 	ctx := context.Background()
-	req := map[string]interface{}{"value": 42}
-	var resp map[string]interface{}
+	predictionRequest := map[string]interface{}{"value": 42}
+	var predictionResponse map[string]interface{}
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if err := pool.Call(ctx, "predict", req, &resp); err != nil {
+		if err := pool.Call(ctx, "predict", predictionRequest, &predictionResponse); err != nil {
 			b.Fatalf("call failed: %v", err)
 		}
 	}
@@ -143,7 +143,7 @@ func BenchmarkPool_Call_TracingEnabled_100pctSampling(b *testing.B) {
 // BenchmarkPool_Call_ObservabilityLatency measures latency percentiles with
 // various tracing configurations to ensure performance gates are met.
 func BenchmarkPool_Call_ObservabilityLatency(b *testing.B) {
-	testCases := []struct {
+	tracingScenarios := []struct {
 		name         string
 		socketPrefix string
 		config       telemetry.Config
@@ -175,36 +175,36 @@ func BenchmarkPool_Call_ObservabilityLatency(b *testing.B) {
 		},
 	}
 
-	for _, tc := range testCases {
-		b.Run(tc.name, func(b *testing.B) {
+	for _, scenario := range tracingScenarios {
+		b.Run(scenario.name, func(b *testing.B) {
 			// Setup tracer provider based on tc configuration
-			_, shutdown := telemetry.NewProvider(tc.config)
+			_, shutdownTracer := telemetry.NewProvider(scenario.config)
 			defer func() {
-				_ = shutdown(context.Background()) //nolint:errcheck
+				_ = shutdownTracer(context.Background()) //nolint:errcheck
 			}()
 
-			pool := createTestPool(b, 4, tc.socketPrefix)
+			pool := createTestPool(b, 4, scenario.socketPrefix)
 			defer func() { _ = pool.Shutdown(context.Background()) }()
 
 			ctx := context.Background()
-			req := map[string]interface{}{"value": 42}
-			var resp map[string]interface{}
+			predictionRequest := map[string]interface{}{"value": 42}
+			var predictionResponse map[string]interface{}
 
-			latencies := make([]time.Duration, 0, b.N)
+			callLatencies := make([]time.Duration, 0, b.N)
 
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				start := time.Now()
-				if err := pool.Call(ctx, "predict", req, &resp); err != nil {
+				callStart := time.Now()
+				if err := pool.Call(ctx, "predict", predictionRequest, &predictionResponse); err != nil {
 					b.Fatalf("call failed: %v", err)
 				}
-				latencies = append(latencies, time.Since(start))
+				callLatencies = append(callLatencies, time.Since(callStart))
 			}
 
 			// Calculate percentiles
-			p50 := calculatePercentile(latencies, 50)
-			p95 := calculatePercentile(latencies, 95)
-			p99 := calculatePercentile(latencies, 99)
+			p50 := calculatePercentile(callLatencies, 50)
+			p95 := calculatePercentile(callLatencies, 95)
+			p99 := calculatePercentile(callLatencies, 99)
 
 			b.ReportMetric(float64(p50.Microseconds()), "p50_μs")
 			b.ReportMetric(float64(p95.Microseconds()), "p95_μs")
@@ -227,7 +227,7 @@ func BenchmarkPool_Call_ObservabilityLatency(b *testing.B) {
 // Note: Each sub-benchmark includes warmup to eliminate cold start effects
 // from Python worker initialization, ensuring accurate overhead measurement.
 func BenchmarkPool_Call_ObservabilityOverhead(b *testing.B) {
-	configurations := []struct {
+	tracingScenarios := []struct {
 		name         string
 		socketPrefix string
 		config       telemetry.Config
@@ -277,29 +277,29 @@ func BenchmarkPool_Call_ObservabilityOverhead(b *testing.B) {
 	// Store baseline performance for comparison
 	var baselineNsPerOp float64
 
-	for i, cfg := range configurations {
-		b.Run(cfg.name, func(b *testing.B) {
+	for i, scenario := range tracingScenarios {
+		b.Run(scenario.name, func(b *testing.B) {
 			// Setup appropriate tracer provider based on configuration
-			_, shutdown := telemetry.NewProvider(cfg.config)
+			_, shutdownTracer := telemetry.NewProvider(scenario.config)
 			defer func() {
-				_ = shutdown(context.Background()) //nolint:errcheck
+				_ = shutdownTracer(context.Background()) //nolint:errcheck
 			}()
 
-			pool := createTestPool(b, 4, cfg.socketPrefix)
+			pool := createTestPool(b, 4, scenario.socketPrefix)
 			defer func() { _ = pool.Shutdown(context.Background()) }()
 
 			ctx := context.Background()
-			req := map[string]interface{}{"value": 42}
-			var resp map[string]interface{}
+			predictionRequest := map[string]interface{}{"value": 42}
+			var predictionResponse map[string]interface{}
 
 			// Warmup: 100 calls to stabilize pool and eliminate cold start effects
-			for w := 0; w < 100; w++ {
-				_ = pool.Call(ctx, "predict", req, &resp)
+			for warmup := 0; warmup < 100; warmup++ {
+				_ = pool.Call(ctx, "predict", predictionRequest, &predictionResponse)
 			}
 
 			b.ResetTimer()
-			for j := 0; j < b.N; j++ {
-				if err := pool.Call(ctx, "predict", req, &resp); err != nil {
+			for callIndex := 0; callIndex < b.N; callIndex++ {
+				if err := pool.Call(ctx, "predict", predictionRequest, &predictionResponse); err != nil {
 					b.Fatalf("call failed: %v", err)
 				}
 			}
@@ -315,12 +315,12 @@ func BenchmarkPool_Call_ObservabilityOverhead(b *testing.B) {
 				b.ReportMetric(overheadPct, "overhead_%")
 
 				// Check against gate
-				if overheadPct > cfg.maxOverhead {
+				if overheadPct > scenario.maxOverhead {
 					b.Errorf("PERFORMANCE GATE FAILED: %s overhead %.2f%% exceeds limit %.2f%%",
-						cfg.description, overheadPct, cfg.maxOverhead)
+						scenario.description, overheadPct, scenario.maxOverhead)
 				} else {
 					b.Logf("PASS: %s overhead %.2f%% within limit %.2f%%",
-						cfg.description, overheadPct, cfg.maxOverhead)
+						scenario.description, overheadPct, scenario.maxOverhead)
 				}
 			}
 		})
@@ -329,7 +329,7 @@ func BenchmarkPool_Call_ObservabilityOverhead(b *testing.B) {
 
 // BenchmarkPool_Call_ObservabilityMemory measures memory overhead of tracing.
 func BenchmarkPool_Call_ObservabilityMemory(b *testing.B) {
-	configurations := []struct {
+	tracingScenarios := []struct {
 		name         string
 		socketPrefix string
 		config       telemetry.Config
@@ -361,26 +361,26 @@ func BenchmarkPool_Call_ObservabilityMemory(b *testing.B) {
 		},
 	}
 
-	for _, cfg := range configurations {
-		b.Run(cfg.name, func(b *testing.B) {
+	for _, scenario := range tracingScenarios {
+		b.Run(scenario.name, func(b *testing.B) {
 			// Setup appropriate tracer provider
-			_, shutdown := telemetry.NewProvider(cfg.config)
+			_, shutdownTracer := telemetry.NewProvider(scenario.config)
 			defer func() {
-				_ = shutdown(context.Background()) //nolint:errcheck
+				_ = shutdownTracer(context.Background()) //nolint:errcheck
 			}()
 
-			pool := createTestPool(b, 4, cfg.socketPrefix)
+			pool := createTestPool(b, 4, scenario.socketPrefix)
 			defer func() { _ = pool.Shutdown(context.Background()) }()
 
 			ctx := context.Background()
-			req := map[string]interface{}{"value": 42}
-			var resp map[string]interface{}
+			predictionRequest := map[string]interface{}{"value": 42}
+			var predictionResponse map[string]interface{}
 
 			b.ReportAllocs()
 			b.ResetTimer()
 
 			for i := 0; i < b.N; i++ {
-				if err := pool.Call(ctx, "predict", req, &resp); err != nil {
+				if err := pool.Call(ctx, "predict", predictionRequest, &predictionResponse); err != nil {
 					b.Fatalf("call failed: %v", err)
 				}
 			}
@@ -392,7 +392,7 @@ func BenchmarkPool_Call_ObservabilityMemory(b *testing.B) {
 // without Python worker overhead. This provides a baseline for understanding
 // the cost of span creation/ending independent of IPC operations.
 func BenchmarkTracing_PureOverhead(b *testing.B) {
-	configs := []struct {
+	tracingScenarios := []struct {
 		name     string
 		enabled  bool
 		sampling float64
@@ -403,20 +403,20 @@ func BenchmarkTracing_PureOverhead(b *testing.B) {
 		{"Enabled_100pct", true, 1.0},
 	}
 
-	for _, cfg := range configs {
-		b.Run(cfg.name, func(b *testing.B) {
+	for _, scenario := range tracingScenarios {
+		b.Run(scenario.name, func(b *testing.B) {
 			var provider *telemetry.Provider
-			var shutdown func(context.Context) error
+			var shutdownTracer func(context.Context) error
 
-			if cfg.enabled {
-				provider, shutdown = telemetry.NewProvider(telemetry.Config{
+			if scenario.enabled {
+				provider, shutdownTracer = telemetry.NewProvider(telemetry.Config{
 					ServiceName:  "bench-pure",
 					Enabled:      true,
-					SamplingRate: cfg.sampling,
+					SamplingRate: scenario.sampling,
 					ExporterType: "stdout",
 				})
 				defer func() {
-					_ = shutdown(context.Background()) //nolint:errcheck
+					_ = shutdownTracer(context.Background()) //nolint:errcheck
 				}()
 			}
 
@@ -436,36 +436,36 @@ func BenchmarkTracing_PureOverhead(b *testing.B) {
 func BenchmarkPool_Call_ObservabilityStats(b *testing.B) {
 	b.Run("DetailedAnalysis", func(b *testing.B) {
 		// Use 1% sampling as production target
-		_, shutdown := telemetry.NewProvider(telemetry.Config{
+		_, shutdownTracer := telemetry.NewProvider(telemetry.Config{
 			ServiceName:  "bench-stats",
 			Enabled:      true,
 			SamplingRate: 0.01,
 			ExporterType: "stdout",
 		})
 		defer func() {
-			_ = shutdown(context.Background()) //nolint:errcheck
+			_ = shutdownTracer(context.Background()) //nolint:errcheck
 		}()
 
 		pool := createTestPool(b, 4, "/tmp/bench-otel-stats")
 		defer func() { _ = pool.Shutdown(context.Background()) }()
 
 		ctx := context.Background()
-		req := map[string]interface{}{"value": 42}
-		var resp map[string]interface{}
+		predictionRequest := map[string]interface{}{"value": 42}
+		var predictionResponse map[string]interface{}
 
 		b.ResetTimer()
 		b.ReportAllocs()
 
 		for i := 0; i < b.N; i++ {
-			if err := pool.Call(ctx, "predict", req, &resp); err != nil {
+			if err := pool.Call(ctx, "predict", predictionRequest, &predictionResponse); err != nil {
 				b.Fatalf("call failed: %v", err)
 			}
 		}
 
 		// Log additional metrics for analysis
 		nsPerOp := float64(b.Elapsed().Nanoseconds()) / float64(b.N)
-		opsPerSec := 1e9 / nsPerOp
+		callsPerSecond := 1e9 / nsPerOp
 
-		b.Logf("Performance: %.2f ns/op, %.2f ops/sec", nsPerOp, opsPerSec)
+		b.Logf("Performance: %.2f ns/op, %.2f ops/sec", nsPerOp, callsPerSecond)
 	})
 }

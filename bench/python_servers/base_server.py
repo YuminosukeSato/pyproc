@@ -11,31 +11,31 @@ import statistics
 def predict(params):
     """Simple prediction function that multiplies input by 2."""
     if isinstance(params, dict):
-        value = params.get("value", 0)
+        input_value = params.get("value", 0)
     elif isinstance(params, (list, tuple)) and len(params) > 0:
-        value = params[0] if isinstance(params[0], dict) else params[0]
-        if isinstance(value, dict):
-            value = value.get("value", 0)
+        input_value = params[0] if isinstance(params[0], dict) else params[0]
+        if isinstance(input_value, dict):
+            input_value = input_value.get("value", 0)
     else:
-        value = params if isinstance(params, (int, float)) else 0
+        input_value = params if isinstance(params, (int, float)) else 0
 
-    return {"result": value * 2, "model": "simple-multiplier", "confidence": 0.99}
+    return {"result": input_value * 2, "model": "simple-multiplier", "confidence": 0.99}
 
 
 def process_batch(params):
     """Process a batch of values."""
     if isinstance(params, dict):
-        values = params.get("values", [])
+        input_values = params.get("values", [])
         metadata = params.get("metadata", {})
     else:
-        values = params if isinstance(params, list) else []
+        input_values = params if isinstance(params, list) else []
         metadata = {}
 
-    results = [v * 2 for v in values]
+    doubled_values = [value * 2 for value in input_values]
     return {
-        "results": results,
-        "count": len(results),
-        "sum": sum(results),
+        "results": doubled_values,
+        "count": len(doubled_values),
+        "sum": sum(doubled_values),
         "metadata": metadata,
     }
 
@@ -44,15 +44,15 @@ def compute_stats(params):
     """Compute statistics for a list of numbers."""
     if isinstance(params, dict):
         numbers = params.get("numbers", [])
-        options = params.get("options", {})
+        stat_options = params.get("options", {})
     else:
         numbers = params if isinstance(params, list) else []
-        options = {}
+        stat_options = {}
 
     if not numbers:
         return {"count": 0, "mean": 0, "min": 0, "max": 0, "sum": 0}
 
-    result = {
+    summary = {
         "count": len(numbers),
         "mean": statistics.mean(numbers),
         "min": min(numbers),
@@ -61,14 +61,14 @@ def compute_stats(params):
     }
 
     # Add optional statistics based on options
-    if options.get("compute_variance"):
-        result["variance"] = statistics.variance(numbers) if len(numbers) > 1 else 0
-    if options.get("compute_std_dev"):
-        result["std_dev"] = statistics.stdev(numbers) if len(numbers) > 1 else 0
-    if options.get("compute_median"):
-        result["median"] = statistics.median(numbers)
+    if stat_options.get("compute_variance"):
+        summary["variance"] = statistics.variance(numbers) if len(numbers) > 1 else 0
+    if stat_options.get("compute_std_dev"):
+        summary["std_dev"] = statistics.stdev(numbers) if len(numbers) > 1 else 0
+    if stat_options.get("compute_median"):
+        summary["median"] = statistics.median(numbers)
 
-    return result
+    return summary
 
 
 def echo_test(params):

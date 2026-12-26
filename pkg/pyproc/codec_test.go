@@ -7,15 +7,15 @@ import (
 
 func TestGetJSONCodecType(t *testing.T) {
 	t.Run("DefaultCodec", func(t *testing.T) {
-		codecType := GetJSONCodecType()
+		codecName := GetJSONCodecType()
 		// Should be one of the valid JSON codec types
-		validTypes := map[string]bool{
+		supportedJSONCodecs := map[string]bool{
 			"json-stdlib":    true,
 			"json-goccy":     true,
 			"json-segmentio": true,
 		}
-		if !validTypes[codecType] {
-			t.Errorf("GetJSONCodecType() = %v, want one of json-stdlib, json-goccy, or json-segmentio", codecType)
+		if !supportedJSONCodecs[codecName] {
+			t.Errorf("GetJSONCodecType() = %v, want one of json-stdlib, json-goccy, or json-segmentio", codecName)
 		}
 	})
 }
@@ -24,7 +24,7 @@ func TestJSONCodec(t *testing.T) {
 	codec := &JSONCodec{}
 
 	// Test Marshal/Unmarshal with different types
-	tests := []struct {
+	roundTripCases := []struct {
 		name  string
 		input interface{}
 	}{
@@ -60,26 +60,26 @@ func TestJSONCodec(t *testing.T) {
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for _, testCase := range roundTripCases {
+		t.Run(testCase.name, func(t *testing.T) {
 			// Marshal
-			data, err := codec.Marshal(tt.input)
+			encodedValue, err := codec.Marshal(testCase.input)
 			if err != nil {
 				t.Fatalf("Marshal failed: %v", err)
 			}
 
 			// Unmarshal
-			outputType := reflect.TypeOf(tt.input)
-			output := reflect.New(outputType).Interface()
+			inputType := reflect.TypeOf(testCase.input)
+			decodeTarget := reflect.New(inputType).Interface()
 
-			if err := codec.Unmarshal(data, output); err != nil {
+			if err := codec.Unmarshal(encodedValue, decodeTarget); err != nil {
 				t.Fatalf("Unmarshal failed: %v", err)
 			}
 
 			// Compare
-			actual := reflect.ValueOf(output).Elem().Interface()
-			if !reflect.DeepEqual(tt.input, actual) {
-				t.Errorf("Round-trip failed: got %v, want %v", actual, tt.input)
+			decodedValue := reflect.ValueOf(decodeTarget).Elem().Interface()
+			if !reflect.DeepEqual(testCase.input, decodedValue) {
+				t.Errorf("Round-trip failed: got %v, want %v", decodedValue, testCase.input)
 			}
 		})
 	}
@@ -89,7 +89,7 @@ func TestMessagePackCodec(t *testing.T) {
 	codec := &MessagePackCodec{}
 
 	// Test Marshal/Unmarshal with different types
-	tests := []struct {
+	roundTripCases := []struct {
 		name  string
 		input interface{}
 	}{
@@ -119,26 +119,26 @@ func TestMessagePackCodec(t *testing.T) {
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for _, testCase := range roundTripCases {
+		t.Run(testCase.name, func(t *testing.T) {
 			// Marshal
-			data, err := codec.Marshal(tt.input)
+			encodedValue, err := codec.Marshal(testCase.input)
 			if err != nil {
 				t.Fatalf("Marshal failed: %v", err)
 			}
 
 			// Unmarshal
-			outputType := reflect.TypeOf(tt.input)
-			output := reflect.New(outputType).Interface()
+			inputType := reflect.TypeOf(testCase.input)
+			decodeTarget := reflect.New(inputType).Interface()
 
-			if err := codec.Unmarshal(data, output); err != nil {
+			if err := codec.Unmarshal(encodedValue, decodeTarget); err != nil {
 				t.Fatalf("Unmarshal failed: %v", err)
 			}
 
 			// Compare
-			actual := reflect.ValueOf(output).Elem().Interface()
-			if !reflect.DeepEqual(tt.input, actual) {
-				t.Errorf("Round-trip failed: got %v, want %v", actual, tt.input)
+			decodedValue := reflect.ValueOf(decodeTarget).Elem().Interface()
+			if !reflect.DeepEqual(testCase.input, decodedValue) {
+				t.Errorf("Round-trip failed: got %v, want %v", decodedValue, testCase.input)
 			}
 		})
 	}
@@ -148,7 +148,7 @@ func TestNewCodec(t *testing.T) {
 	// Get the actual JSON codec name at runtime
 	jsonCodecName := (&JSONCodec{}).Name()
 
-	tests := []struct {
+	codecCases := []struct {
 		name      string
 		codecType CodecType
 		wantName  string
@@ -186,15 +186,15 @@ func TestNewCodec(t *testing.T) {
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			codec, err := NewCodec(tt.codecType)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("NewCodec() error = %v, wantErr %v", err, tt.wantErr)
+	for _, testCase := range codecCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			codec, err := NewCodec(testCase.codecType)
+			if (err != nil) != testCase.wantErr {
+				t.Errorf("NewCodec() error = %v, wantErr %v", err, testCase.wantErr)
 				return
 			}
-			if !tt.wantErr && codec.Name() != tt.wantName {
-				t.Errorf("NewCodec() codec name = %v, want %v", codec.Name(), tt.wantName)
+			if !testCase.wantErr && codec.Name() != testCase.wantName {
+				t.Errorf("NewCodec() codec name = %v, want %v", codec.Name(), testCase.wantName)
 			}
 		})
 	}
@@ -202,7 +202,7 @@ func TestNewCodec(t *testing.T) {
 
 func BenchmarkJSONCodec(b *testing.B) {
 	codec := &JSONCodec{}
-	data := map[string]interface{}{
+	request := map[string]interface{}{
 		"method": "predict",
 		"params": map[string]interface{}{
 			"input": "test data",
@@ -212,18 +212,18 @@ func BenchmarkJSONCodec(b *testing.B) {
 
 	b.Run("Marshal", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
-			_, err := codec.Marshal(data)
+			_, err := codec.Marshal(request)
 			if err != nil {
 				b.Fatal(err)
 			}
 		}
 	})
 
-	marshaled, _ := codec.Marshal(data)
+	encodedRequest, _ := codec.Marshal(request)
 	b.Run("Unmarshal", func(b *testing.B) {
-		var output map[string]interface{}
+		var decodedRequest map[string]interface{}
 		for i := 0; i < b.N; i++ {
-			err := codec.Unmarshal(marshaled, &output)
+			err := codec.Unmarshal(encodedRequest, &decodedRequest)
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -233,7 +233,7 @@ func BenchmarkJSONCodec(b *testing.B) {
 
 func BenchmarkMessagePackCodec(b *testing.B) {
 	codec := &MessagePackCodec{}
-	data := map[string]interface{}{
+	request := map[string]interface{}{
 		"method": "predict",
 		"params": map[string]interface{}{
 			"input": "test data",
@@ -243,18 +243,18 @@ func BenchmarkMessagePackCodec(b *testing.B) {
 
 	b.Run("Marshal", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
-			_, err := codec.Marshal(data)
+			_, err := codec.Marshal(request)
 			if err != nil {
 				b.Fatal(err)
 			}
 		}
 	})
 
-	marshaled, _ := codec.Marshal(data)
+	encodedRequest, _ := codec.Marshal(request)
 	b.Run("Unmarshal", func(b *testing.B) {
-		var output map[string]interface{}
+		var decodedRequest map[string]interface{}
 		for i := 0; i < b.N; i++ {
-			err := codec.Unmarshal(marshaled, &output)
+			err := codec.Unmarshal(encodedRequest, &decodedRequest)
 			if err != nil {
 				b.Fatal(err)
 			}

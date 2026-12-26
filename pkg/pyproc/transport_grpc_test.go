@@ -6,13 +6,13 @@ import (
 )
 
 func TestNewGRPCTransport_NotImplemented(t *testing.T) {
-	cfg := TransportConfig{
+	transportConfig := TransportConfig{
 		Type:    "grpc",
 		Address: "localhost:50051",
 	}
 	logger := NewLogger(LoggingConfig{Level: "debug"})
 
-	transport, err := NewGRPCTransport(cfg, logger)
+	transport, err := NewGRPCTransport(transportConfig, logger)
 
 	if transport != nil {
 		t.Error("expected nil transport for unimplemented gRPC")

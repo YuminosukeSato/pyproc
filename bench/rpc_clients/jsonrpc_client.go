@@ -47,12 +47,12 @@ func NewJSONRPCClient() *JSONRPCClient {
 
 // Connect establishes connection to JSON-RPC server via UDS
 func (c *JSONRPCClient) Connect(udsPath string) error {
-	conn, err := net.Dial("unix", udsPath)
+	socketConn, err := net.Dial("unix", udsPath)
 	if err != nil {
 		return fmt.Errorf("failed to connect to JSON-RPC server: %w", err)
 	}
 
-	c.conn = conn
+	c.conn = socketConn
 	c.udsPath = udsPath
 	return nil
 }
@@ -64,14 +64,14 @@ func (c *JSONRPCClient) Call(ctx context.Context, method string, args interface{
 	}
 
 	// Generate unique request ID
-	id := atomic.AddUint64(&c.requestID, 1)
+	requestID := atomic.AddUint64(&c.requestID, 1)
 
 	// Create JSON-RPC request
 	request := JSONRPCRequest{
 		JSONRPC: "2.0",
 		Method:  method,
 		Params:  args,
-		ID:      id,
+		ID:      requestID,
 	}
 
 	// Send request

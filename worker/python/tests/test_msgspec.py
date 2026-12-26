@@ -14,12 +14,12 @@ def test_msgspec_json_codec() -> None:
     assert codec.name == "msgspec"
 
     # Test encoding and decoding
-    data = {"key": "value", "number": 42, "list": [1, 2, 3]}
-    encoded = codec.encode(data)
-    assert isinstance(encoded, bytes)
+    payload = {"key": "value", "number": 42, "list": [1, 2, 3]}
+    encoded_payload = codec.encode(payload)
+    assert isinstance(encoded_payload, bytes)
 
-    decoded = codec.decode(encoded)
-    assert decoded == data
+    decoded_payload = codec.decode(encoded_payload)
+    assert decoded_payload == payload
 
 
 def test_msgpack_codec() -> None:
@@ -31,12 +31,12 @@ def test_msgpack_codec() -> None:
     assert codec.name == "msgpack"
 
     # Test encoding and decoding
-    data = {"key": "value", "number": 42, "list": [1, 2, 3]}
-    encoded = codec.encode(data)
-    assert isinstance(encoded, bytes)
+    payload = {"key": "value", "number": 42, "list": [1, 2, 3]}
+    encoded_payload = codec.encode(payload)
+    assert isinstance(encoded_payload, bytes)
 
-    decoded = codec.decode(encoded)
-    assert decoded == data
+    decoded_payload = codec.decode(encoded_payload)
+    assert decoded_payload == payload
 
 
 def test_get_codec_msgspec() -> None:
@@ -62,7 +62,7 @@ def test_msgspec_complex_data() -> None:
     if not HAS_MSGSPEC:
         pytest.skip("msgspec not installed")
 
-    complex_data = {
+    nested_payload = {
         "string": "hello world",
         "int": 42,
         "float": 3.14159,
@@ -80,9 +80,9 @@ def test_msgspec_complex_data() -> None:
     # Test both msgspec JSON and MessagePack
     for codec_type in ["msgspec", "msgpack"]:
         codec = get_codec(codec_type)
-        encoded = codec.encode(complex_data)
-        decoded = codec.decode(encoded)
-        assert decoded == complex_data
+        encoded_payload = codec.encode(nested_payload)
+        decoded_payload = codec.decode(encoded_payload)
+        assert decoded_payload == nested_payload
 
 
 def test_msgspec_performance() -> None:
@@ -93,26 +93,34 @@ def test_msgspec_performance() -> None:
     import time
 
     # Create a large dataset
-    large_data = {
-        f"key_{i}": {"value": i, "squared": i**2, "text": f"item_{i}"} for i in range(1000)
+    benchmark_payload = {
+        f"key_{item_index}": {
+            "value": item_index,
+            "squared": item_index**2,
+            "text": f"item_{item_index}",
+        }
+        for item_index in range(1000)
     }
 
-    def round_trips(codec: Codec) -> float:
-        start = time.perf_counter()
+    def measure_batch_seconds(codec: Codec) -> float:
+        start_time = time.perf_counter()
         for _ in range(10):
-            codec.decode(codec.encode(large_data))
-        return time.perf_counter() - start
+            codec.decode(codec.encode(benchmark_payload))
+        return time.perf_counter() - start_time
 
     # A single sample is dominated by garbage collection and scheduling noise on
     # shared runners, so compare the best of several alternating rounds.
     json_codec = get_codec("json")
     msgspec_codec = get_codec("msgspec")
-    samples = [(round_trips(json_codec), round_trips(msgspec_codec)) for _ in range(7)]
-    json_time = min(sample[0] for sample in samples)
-    msgspec_time = min(sample[1] for sample in samples)
+    timing_samples = [
+        (measure_batch_seconds(json_codec), measure_batch_seconds(msgspec_codec)) for _ in range(7)
+    ]
+    best_json_seconds = min(sample[0] for sample in timing_samples)
+    best_msgspec_seconds = min(sample[1] for sample in timing_samples)
 
     # msgspec should be faster
     # Allow some margin for CI environments
-    assert msgspec_time < json_time * 1.5, (
-        f"msgspec ({msgspec_time:.4f}s) should be faster than JSON ({json_time:.4f}s)"
+    assert best_msgspec_seconds < best_json_seconds * 1.5, (
+        f"msgspec ({best_msgspec_seconds:.4f}s) should be faster than "
+        f"JSON ({best_json_seconds:.4f}s)"
     )

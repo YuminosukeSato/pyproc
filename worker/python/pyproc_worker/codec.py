@@ -70,8 +70,8 @@ class OrjsonCodec(Codec):
 
     def __init__(self) -> None:
         if not HAS_ORJSON:
-            msg = "orjson is not installed. Install with: uv add 'pyproc-worker[orjson]'"
-            raise ImportError(msg)
+            error_message = "orjson is not installed. Install with: uv add 'pyproc-worker[orjson]'"
+            raise ImportError(error_message)
 
     def encode(self, obj: Any) -> bytes:
         return orjson.dumps(obj)
@@ -89,8 +89,8 @@ class MsgspecCodec(Codec):
 
     def __init__(self) -> None:
         if not HAS_MSGSPEC or msgspec_json_module is None:
-            msg = "msgspec is not installed. Install with: uv add msgspec"
-            raise ImportError(msg)
+            error_message = "msgspec is not installed. Install with: uv add msgspec"
+            raise ImportError(error_message)
         self.encoder = msgspec_json_module.Encoder()
         self.decoder = msgspec_json_module.Decoder()
 
@@ -110,8 +110,8 @@ class MsgpackCodec(Codec):
 
     def __init__(self) -> None:
         if not HAS_MSGSPEC or msgspec_msgpack_module is None:
-            msg = "msgspec is not installed. Install with: uv add msgspec"
-            raise ImportError(msg)
+            error_message = "msgspec is not installed. Install with: uv add msgspec"
+            raise ImportError(error_message)
         self.encoder = msgspec_msgpack_module.Encoder()
         self.decoder = msgspec_msgpack_module.Decoder()
 
@@ -150,8 +150,8 @@ def get_codec(codec_type: str = "auto") -> Codec:
         return MsgspecCodec()
     if codec_type == "msgpack":
         return MsgpackCodec()
-    msg = f"Unknown codec type: {codec_type}"
-    raise ValueError(msg)
+    error_message = f"Unknown codec type: {codec_type}"
+    raise ValueError(error_message)
 
 
 # Default codec, same choice as "auto"

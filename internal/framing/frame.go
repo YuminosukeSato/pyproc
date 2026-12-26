@@ -49,27 +49,27 @@ func NewFrame(requestID uint64, payload []byte) *Frame {
 
 // Marshal serializes the frame to bytes
 func (f *Frame) Marshal() []byte {
-	buf := make([]byte, f.Header.Length)
+	encodedFrame := make([]byte, f.Header.Length)
 
 	// Write magic bytes
-	buf[0] = f.Header.Magic[0]
-	buf[1] = f.Header.Magic[1]
+	encodedFrame[0] = f.Header.Magic[0]
+	encodedFrame[1] = f.Header.Magic[1]
 
 	// Write length (4 bytes, big-endian)
-	binary.BigEndian.PutUint32(buf[2:6], f.Header.Length)
+	binary.BigEndian.PutUint32(encodedFrame[2:6], f.Header.Length)
 
 	// Write request ID (8 bytes, big-endian)
-	binary.BigEndian.PutUint64(buf[6:14], f.Header.RequestID)
+	binary.BigEndian.PutUint64(encodedFrame[6:14], f.Header.RequestID)
 
 	// Write CRC32C (4 bytes, big-endian)
-	binary.BigEndian.PutUint32(buf[14:18], f.Header.CRC32C)
+	binary.BigEndian.PutUint32(encodedFrame[14:18], f.Header.CRC32C)
 
 	// Copy payload (starting after the header)
 	if len(f.Payload) > 0 {
-		copy(buf[FrameHeaderSize:], f.Payload)
+		copy(encodedFrame[FrameHeaderSize:], f.Payload)
 	}
 
-	return buf
+	return encodedFrame
 }
 
 // UnmarshalFrame deserializes a frame from bytes
@@ -100,9 +100,9 @@ func UnmarshalFrame(data []byte) (*Frame, error) {
 	payload := data[FrameHeaderSize:]
 
 	// Verify CRC32C
-	calculatedCRC := crc32.Checksum(payload, crc32cTable)
-	if calculatedCRC != header.CRC32C {
-		return nil, fmt.Errorf("CRC32C mismatch: expected %08x, got %08x", header.CRC32C, calculatedCRC)
+	payloadChecksum := crc32.Checksum(payload, crc32cTable)
+	if payloadChecksum != header.CRC32C {
+		return nil, fmt.Errorf("CRC32C mismatch: expected %08x, got %08x", header.CRC32C, payloadChecksum)
 	}
 
 	return &Frame{

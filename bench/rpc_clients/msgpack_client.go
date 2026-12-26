@@ -45,12 +45,12 @@ func NewMsgpackRPCClient() *MsgpackRPCClient {
 
 // Connect establishes connection to MessagePack-RPC server via UDS
 func (c *MsgpackRPCClient) Connect(udsPath string) error {
-	conn, err := net.Dial("unix", udsPath)
+	socketConn, err := net.Dial("unix", udsPath)
 	if err != nil {
 		return fmt.Errorf("failed to connect to MessagePack-RPC server: %w", err)
 	}
 
-	c.conn = conn
+	c.conn = socketConn
 	c.udsPath = udsPath
 	return nil
 }
@@ -62,55 +62,55 @@ func (c *MsgpackRPCClient) Call(ctx context.Context, method string, args interfa
 	}
 
 	// Generate unique request ID
-	msgID := atomic.AddUint32(&c.requestID, 1)
+	requestID := atomic.AddUint32(&c.requestID, 1)
 
 	// Create MessagePack-RPC request array
 	request := []interface{}{
-		uint8(0), // Request type
-		msgID,    // Message ID
-		method,   // Method name
-		args,     // Parameters
+		uint8(0),  // Request type
+		requestID, // Message ID
+		method,    // Method name
+		args,      // Parameters
 	}
 
 	// Encode request
-	var buf bytes.Buffer
-	encoder := msgpack.NewEncoder(&buf)
+	var requestBuffer bytes.Buffer
+	encoder := msgpack.NewEncoder(&requestBuffer)
 	if err := encoder.Encode(request); err != nil {
 		return fmt.Errorf("failed to encode request: %w", err)
 	}
 
 	// Send request with length prefix (4 bytes)
-	reqData := buf.Bytes()
-	lenBuf := make([]byte, 4)
-	binary.BigEndian.PutUint32(lenBuf, uint32(len(reqData)))
+	encodedRequest := requestBuffer.Bytes()
+	lengthPrefix := make([]byte, 4)
+	binary.BigEndian.PutUint32(lengthPrefix, uint32(len(encodedRequest)))
 
 	c.mu.Lock()
-	if _, err := c.conn.Write(lenBuf); err != nil {
+	if _, err := c.conn.Write(lengthPrefix); err != nil {
 		c.mu.Unlock()
 		return fmt.Errorf("failed to send length prefix: %w", err)
 	}
-	if _, err := c.conn.Write(reqData); err != nil {
+	if _, err := c.conn.Write(encodedRequest); err != nil {
 		c.mu.Unlock()
 		return fmt.Errorf("failed to send request: %w", err)
 	}
 
 	// Read response length
-	if _, err := c.conn.Read(lenBuf); err != nil {
+	if _, err := c.conn.Read(lengthPrefix); err != nil {
 		c.mu.Unlock()
 		return fmt.Errorf("failed to read response length: %w", err)
 	}
-	respLen := binary.BigEndian.Uint32(lenBuf)
+	responseSize := binary.BigEndian.Uint32(lengthPrefix)
 
 	// Read response data
-	respData := make([]byte, respLen)
-	if _, err := c.conn.Read(respData); err != nil {
+	encodedResponse := make([]byte, responseSize)
+	if _, err := c.conn.Read(encodedResponse); err != nil {
 		c.mu.Unlock()
 		return fmt.Errorf("failed to read response: %w", err)
 	}
 	c.mu.Unlock()
 
 	// Decode response
-	decoder := msgpack.NewDecoder(bytes.NewReader(respData))
+	decoder := msgpack.NewDecoder(bytes.NewReader(encodedResponse))
 	var response []interface{}
 	if err := decoder.Decode(&response); err != nil {
 		return fmt.Errorf("failed to decode response: %w", err)
@@ -122,12 +122,12 @@ func (c *MsgpackRPCClient) Call(ctx context.Context, method string, args interfa
 	}
 
 	// Check message type (should be 1 for response)
-	if respType, ok := response[0].(uint8); !ok || respType != 1 {
+	if messageType, ok := response[0].(uint8); !ok || messageType != 1 {
 		return fmt.Errorf("invalid response type")
 	}
 
 	// Check message ID matches
-	if respID, ok := response[1].(uint32); !ok || respID != msgID {
+	if responseID, ok := response[1].(uint32); !ok || responseID != requestID {
 		return fmt.Errorf("message ID mismatch")
 	}
 
@@ -140,11 +140,11 @@ func (c *MsgpackRPCClient) Call(ctx context.Context, method string, args interfa
 	if reply != nil && response[3] != nil {
 		// Convert response[3] to the expected reply type
 		// This is simplified for benchmark purposes
-		if m, ok := reply.(*map[string]interface{}); ok {
-			if result, ok := response[3].(map[string]interface{}); ok {
-				*m = result
+		if replyMap, ok := reply.(*map[string]interface{}); ok {
+			if decodedResult, ok := response[3].(map[string]interface{}); ok {
+				*replyMap = decodedResult
 			} else {
-				*m = map[string]interface{}{
+				*replyMap = map[string]interface{}{
 					"result": response[3],
 				}
 			}

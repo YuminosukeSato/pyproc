@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-const defaultSleepDuration = 100 * time.Millisecond
+const connectRetryInterval = 100 * time.Millisecond
 
 // ConnectToWorker connects to a worker via Unix domain socket
 func ConnectToWorker(socketPath string, timeout time.Duration) (net.Conn, error) {
@@ -16,27 +16,27 @@ func ConnectToWorker(socketPath string, timeout time.Duration) (net.Conn, error)
 	defer cancel()
 
 	for {
-		conn, err := net.Dial("unix", socketPath)
+		workerConn, err := net.Dial("unix", socketPath)
 		if err == nil {
-			return conn, nil
+			return workerConn, nil
 		}
 
 		// Sleep before retry, or return if timeout occurs during sleep
-		if err := sleepWithCtx(ctx, defaultSleepDuration); err != nil {
+		if err := waitForConnectRetry(ctx, connectRetryInterval); err != nil {
 			return nil, fmt.Errorf("failed to connect to worker at %s after %v", socketPath, timeout)
 		}
 	}
 }
 
-func sleepWithCtx(ctx context.Context, d time.Duration) error {
+func waitForConnectRetry(ctx context.Context, retryInterval time.Duration) error {
 	// Wait a bit before retrying
-	timer := time.NewTimer(d)
-	defer timer.Stop()
+	retryTimer := time.NewTimer(retryInterval)
+	defer retryTimer.Stop()
 
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-timer.C:
+	case <-retryTimer.C:
 		return nil
 	}
 }

@@ -14,12 +14,12 @@ import (
 	"github.com/YuminosukeSato/pyproc/internal/protocol"
 )
 
-// startFakeWorker serves handle for every connection on a new socket.
-func startFakeWorker(t *testing.T, handle func(net.Conn)) string {
+// startFakeWorker runs handleConn for every connection on a new socket.
+func startFakeWorker(t *testing.T, handleConn func(net.Conn)) string {
 	t.Helper()
 	requireUnixSocket(t)
-	path := tempSocketPath(t, "fake")
-	listener, err := net.Listen("unix", path)
+	socketPath := tempSocketPath(t, "fake")
+	listener, err := net.Listen("unix", socketPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,38 +30,38 @@ func startFakeWorker(t *testing.T, handle func(net.Conn)) string {
 			if err != nil {
 				return
 			}
-			go handle(conn)
+			go handleConn(conn)
 		}
 	}()
-	return path
+	return socketPath
 }
 
 func echoHandler(conn net.Conn) {
 	defer func() { _ = conn.Close() }()
 	framer := framing.NewFramer(conn)
 	for {
-		data, err := framer.ReadMessage()
+		encodedRequest, err := framer.ReadMessage()
 		if err != nil {
 			return
 		}
-		var req protocol.Request
-		if err := req.Unmarshal(data); err != nil || req.Method == "" {
+		var request protocol.Request
+		if err := request.Unmarshal(encodedRequest); err != nil || request.Method == "" {
 			continue // cancellation message
 		}
-		resp, _ := protocol.NewResponse(req.ID, req.Body)
-		out, _ := resp.Marshal()
-		if err := framer.WriteMessage(out); err != nil {
+		response, _ := protocol.NewResponse(request.ID, request.Body)
+		encodedResponse, _ := response.Marshal()
+		if err := framer.WriteMessage(encodedResponse); err != nil {
 			return
 		}
 	}
 }
 
-func startExternalPool(t *testing.T, path string, cfg PoolConfig) *Pool {
+func startExternalPool(t *testing.T, socketPath string, poolConfig PoolConfig) *Pool {
 	t.Helper()
 	pool, err := NewPool(PoolOptions{
-		Config:              cfg,
+		Config:              poolConfig,
 		ExternalMode:        true,
-		ExternalSocketPaths: []string{path},
+		ExternalSocketPaths: []string{socketPath},
 	}, NewLogger(LoggingConfig{Level: "error", Format: "text"}))
 	if err != nil {
 		t.Fatal(err)
@@ -78,41 +78,41 @@ func TestPoolCall_LateCancelDoesNotBreakNextCall(t *testing.T) {
 	pool := startExternalPool(t, startFakeWorker(t, echoHandler), PoolConfig{})
 	defer func() { _ = pool.Shutdown(context.Background()) }()
 
-	for i := 0; i < 3000; i++ {
+	for callIndex := 0; callIndex < 3000; callIndex++ {
 		ctx, cancel := context.WithCancel(context.Background())
-		var out map[string]int
-		err := pool.Call(ctx, "echo", map[string]int{"i": i}, &out)
+		var echoOutput map[string]int
+		err := pool.Call(ctx, "echo", map[string]int{"i": callIndex}, &echoOutput)
 		cancel()
 		if err != nil {
-			t.Fatalf("call %d failed because of an earlier cancel: %v", i, err)
+			t.Fatalf("call %d failed because of an earlier cancel: %v", callIndex, err)
 		}
-		if out["i"] != i {
-			t.Fatalf("call %d got response %v", i, out)
+		if echoOutput["i"] != callIndex {
+			t.Fatalf("call %d got response %v", callIndex, echoOutput)
 		}
 	}
 }
 
 // A worker that stops reading must not keep Call blocked past its deadline.
 func TestPoolCall_DeadlineUnblocksStuckWrite(t *testing.T) {
-	stop := make(chan struct{})
-	path := startFakeWorker(t, func(conn net.Conn) {
-		<-stop
+	releaseWorker := make(chan struct{})
+	socketPath := startFakeWorker(t, func(conn net.Conn) {
+		<-releaseWorker
 		_ = conn.Close()
 	})
-	pool := startExternalPool(t, path, PoolConfig{})
+	pool := startExternalPool(t, socketPath, PoolConfig{})
 	defer func() {
-		close(stop)
+		close(releaseWorker)
 		_ = pool.Shutdown(context.Background())
 	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	done := make(chan error, 1)
+	callErrCh := make(chan error, 1)
 	go func() {
-		done <- pool.Call(ctx, "big", make([]byte, 5*1024*1024), nil)
+		callErrCh <- pool.Call(ctx, "big", make([]byte, 5*1024*1024), nil)
 	}()
 	select {
-	case err := <-done:
+	case err := <-callErrCh:
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("Call returned %v, want context.DeadlineExceeded", err)
 		}
@@ -128,23 +128,23 @@ func TestExternalWorker_HealthyWithFullBacklog(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("a full backlog reports EAGAIN only on Linux")
 	}
-	path := filepath.Join(t.TempDir(), "b.sock")
-	fd, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	socketPath := filepath.Join(t.TempDir(), "b.sock")
+	listenerFD, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = syscall.Close(fd) }()
-	if err := syscall.Bind(fd, &syscall.SockaddrUnix{Name: path}); err != nil {
+	defer func() { _ = syscall.Close(listenerFD) }()
+	if err := syscall.Bind(listenerFD, &syscall.SockaddrUnix{Name: socketPath}); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Listen(fd, 1); err != nil {
+	if err := syscall.Listen(listenerFD, 1); err != nil {
 		t.Fatal(err)
 	}
 
-	worker := NewExternalWorker(path, time.Second)
-	for i := 0; i < 5; i++ {
+	worker := NewExternalWorker(socketPath, time.Second)
+	for probeIndex := 0; probeIndex < 5; probeIndex++ {
 		if !worker.IsHealthy(context.Background()) {
-			t.Fatalf("probe %d reported a listening worker as unhealthy", i)
+			t.Fatalf("probe %d reported a listening worker as unhealthy", probeIndex)
 		}
 	}
 }

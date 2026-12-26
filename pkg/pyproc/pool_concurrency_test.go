@@ -12,134 +12,134 @@ import (
 )
 
 func TestPoolCall_SerializesPerWorker(t *testing.T) {
-	paths := []string{
+	socketPaths := []string{
 		tempSocketPath(t, "serial-w0"),
 		tempSocketPath(t, "serial-w1"),
 	}
-	var collisions atomic.Int32
-	for _, path := range paths {
-		path := path
-		var inflight atomic.Int32
-		stop := startUnixServer(t, path, func(req protocol.Request) *protocol.Response {
-			if inflight.Add(1) > 1 {
-				collisions.Add(1)
+	var overlappingCalls atomic.Int32
+	for _, socketPath := range socketPaths {
+		workerSocket := socketPath
+		var activeCalls atomic.Int32
+		stopServer := startUnixServer(t, workerSocket, func(request protocol.Request) *protocol.Response {
+			if activeCalls.Add(1) > 1 {
+				overlappingCalls.Add(1)
 			}
 			time.Sleep(120 * time.Millisecond)
-			inflight.Add(-1)
-			resp, _ := protocol.NewResponse(req.ID, map[string]bool{"ok": true})
-			return resp
+			activeCalls.Add(-1)
+			response, _ := protocol.NewResponse(request.ID, map[string]bool{"ok": true})
+			return response
 		})
-		t.Cleanup(stop)
+		t.Cleanup(stopServer)
 	}
 
 	workers := []workerHandle{
-		newStubWorker(paths[0], true),
-		newStubWorker(paths[1], true),
+		newStubWorker(socketPaths[0], true),
+		newStubWorker(socketPaths[1], true),
 	}
-	p := newPoolWithWorkers(PoolConfig{
+	pool := newPoolWithWorkers(PoolConfig{
 		Workers:              2,
 		MaxInFlight:          4,
 		MaxInFlightPerWorker: 1,
 		HealthInterval:       10 * time.Millisecond,
 	}, workers)
-	for _, pw := range p.workers {
-		pw.healthy.Store(true)
+	for _, pooledWorker := range pool.workers {
+		pooledWorker.healthy.Store(true)
 	}
 
-	var wg sync.WaitGroup
+	var callsWG sync.WaitGroup
 	for i := 0; i < 4; i++ {
-		wg.Add(1)
+		callsWG.Add(1)
 		go func() {
-			defer wg.Done()
+			defer callsWG.Done()
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			if err := p.Call(ctx, "echo", map[string]string{"msg": "x"}, &map[string]any{}); err != nil {
+			if err := pool.Call(ctx, "echo", map[string]string{"msg": "x"}, &map[string]any{}); err != nil {
 				t.Errorf("call failed: %v", err)
 			}
 		}()
 	}
-	wg.Wait()
+	callsWG.Wait()
 
-	if collisions.Load() != 0 {
-		t.Fatalf("expected no concurrent requests per worker, got %d", collisions.Load())
+	if overlappingCalls.Load() != 0 {
+		t.Fatalf("expected no concurrent requests per worker, got %d", overlappingCalls.Load())
 	}
 }
 
 func TestPoolCall_OversubscribeBlocksWithContext(t *testing.T) {
-	path := tempSocketPath(t, "oversub")
-	firstStarted := make(chan struct{})
-	var reqCount atomic.Int32
-	stop := startUnixServer(t, path, func(req protocol.Request) *protocol.Response {
-		if reqCount.Add(1) == 1 {
-			close(firstStarted)
+	socketPath := tempSocketPath(t, "oversub")
+	firstCallStarted := make(chan struct{})
+	var requestCount atomic.Int32
+	stopServer := startUnixServer(t, socketPath, func(request protocol.Request) *protocol.Response {
+		if requestCount.Add(1) == 1 {
+			close(firstCallStarted)
 			time.Sleep(200 * time.Millisecond)
 		}
-		resp, _ := protocol.NewResponse(req.ID, map[string]bool{"ok": true})
-		return resp
+		response, _ := protocol.NewResponse(request.ID, map[string]bool{"ok": true})
+		return response
 	})
-	t.Cleanup(stop)
+	t.Cleanup(stopServer)
 
-	workers := []workerHandle{newStubWorker(path, true)}
-	p := newPoolWithWorkers(PoolConfig{
+	workers := []workerHandle{newStubWorker(socketPath, true)}
+	pool := newPoolWithWorkers(PoolConfig{
 		Workers:              1,
 		MaxInFlight:          2,
 		MaxInFlightPerWorker: 1,
 	}, workers)
-	p.workers[0].healthy.Store(true)
+	pool.workers[0].healthy.Store(true)
 
-	firstErrCh := make(chan error, 1)
+	firstCallErrCh := make(chan error, 1)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		firstErrCh <- p.Call(ctx, "echo", map[string]string{"msg": "first"}, &map[string]any{})
+		firstCallErrCh <- pool.Call(ctx, "echo", map[string]string{"msg": "first"}, &map[string]any{})
 	}()
 
-	<-firstStarted
+	<-firstCallStarted
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	err := p.Call(ctx, "echo", map[string]string{"msg": "second"}, &map[string]any{})
-	if err == nil {
+	secondCallErr := pool.Call(ctx, "echo", map[string]string{"msg": "second"}, &map[string]any{})
+	if secondCallErr == nil {
 		t.Fatal("expected deadline exceeded for oversubscribed call")
 	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("expected deadline exceeded, got %v", err)
+	if !errors.Is(secondCallErr, context.DeadlineExceeded) {
+		t.Fatalf("expected deadline exceeded, got %v", secondCallErr)
 	}
 
-	if firstErr := <-firstErrCh; firstErr != nil {
-		t.Fatalf("first call failed: %v", firstErr)
+	if firstCallErr := <-firstCallErrCh; firstCallErr != nil {
+		t.Fatalf("first call failed: %v", firstCallErr)
 	}
 }
 
 func TestPoolCall_ShutdownConcurrent(t *testing.T) {
-	path := tempSocketPath(t, "shutdown")
-	started := make(chan struct{})
-	stop := startUnixServer(t, path, func(req protocol.Request) *protocol.Response {
-		close(started)
+	socketPath := tempSocketPath(t, "shutdown")
+	callStarted := make(chan struct{})
+	stopServer := startUnixServer(t, socketPath, func(request protocol.Request) *protocol.Response {
+		close(callStarted)
 		time.Sleep(150 * time.Millisecond)
-		resp, _ := protocol.NewResponse(req.ID, map[string]bool{"ok": true})
-		return resp
+		response, _ := protocol.NewResponse(request.ID, map[string]bool{"ok": true})
+		return response
 	})
-	t.Cleanup(stop)
+	t.Cleanup(stopServer)
 
-	workers := []workerHandle{newStubWorker(path, true)}
-	p := newPoolWithWorkers(PoolConfig{
+	workers := []workerHandle{newStubWorker(socketPath, true)}
+	pool := newPoolWithWorkers(PoolConfig{
 		Workers:              1,
 		MaxInFlight:          1,
 		MaxInFlightPerWorker: 1,
 	}, workers)
-	p.workers[0].healthy.Store(true)
+	pool.workers[0].healthy.Store(true)
 
 	callErrCh := make(chan error, 1)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		callErrCh <- p.Call(ctx, "echo", map[string]string{"msg": "x"}, &map[string]any{})
+		callErrCh <- pool.Call(ctx, "echo", map[string]string{"msg": "x"}, &map[string]any{})
 	}()
 
-	<-started
+	<-callStarted
 
-	if err := p.Shutdown(context.Background()); err != nil {
+	if err := pool.Shutdown(context.Background()); err != nil {
 		t.Fatalf("shutdown failed: %v", err)
 	}
 

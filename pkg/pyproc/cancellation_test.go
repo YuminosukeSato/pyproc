@@ -8,24 +8,24 @@ import (
 	"time"
 )
 
-// createTestPool creates a new pool for testing
-func createTestPoolWithConfig(t *testing.T, id string, workers int, maxInFlight int, perWorker int) *Pool {
+// startCancellationPoolWithLimits runs the cancellation example with the supplied concurrency limits.
+func startCancellationPoolWithLimits(t *testing.T, testID string, workerCount int, poolLimit int, perWorkerLimit int) *Pool {
 	requireUnixSocket(t)
 	// Use /tmp directly with short names to avoid 104 char Unix socket path limit on macOS
 	// Note: pool.go adds "-0" for worker ID, so keep the base path very short
-	tmpDir := filepath.Join("/tmp", "pyproc")
-	_ = os.MkdirAll(tmpDir, 0755)
-	socketPath := filepath.Join(tmpDir, id)
+	socketDir := filepath.Join("/tmp", "pyproc")
+	_ = os.MkdirAll(socketDir, 0755)
+	socketPath := filepath.Join(socketDir, testID)
 
-	poolOpts := PoolOptions{
+	poolOptions := PoolOptions{
 		Config: PoolConfig{
-			Workers:              workers,
-			MaxInFlight:          maxInFlight,
-			MaxInFlightPerWorker: perWorker,
+			Workers:              workerCount,
+			MaxInFlight:          poolLimit,
+			MaxInFlightPerWorker: perWorkerLimit,
 			HealthInterval:       100 * time.Millisecond,
 		},
 		WorkerConfig: WorkerConfig{
-			ID:           id,
+			ID:           testID,
 			SocketPath:   socketPath,
 			PythonExec:   "python3",
 			WorkerScript: "../../examples/cancellation/worker.py",
@@ -38,7 +38,7 @@ func createTestPoolWithConfig(t *testing.T, id string, workers int, maxInFlight 
 		Format: "json",
 	})
 
-	pool, err := NewPool(poolOpts, logger)
+	pool, err := NewPool(poolOptions, logger)
 	if err != nil {
 		t.Fatalf("Failed to create pool: %v", err)
 	}
@@ -60,8 +60,8 @@ func createTestPoolWithConfig(t *testing.T, id string, workers int, maxInFlight 
 	return pool
 }
 
-func createTestPool(t *testing.T, id string) *Pool {
-	return createTestPoolWithConfig(t, id, 1, 3, 1)
+func startCancellationPool(t *testing.T, testID string) *Pool {
+	return startCancellationPoolWithLimits(t, testID, 1, 3, 1)
 }
 
 // TestContextCancellation tests that context cancellation propagates to Python workers
@@ -72,7 +72,7 @@ func TestContextCancellation(t *testing.T) {
 	}
 
 	t.Run("FastCancellation", func(t *testing.T) {
-		pool := createTestPool(t, "fc")
+		pool := startCancellationPool(t, "fc")
 		t.Cleanup(func() {
 			if err := pool.Shutdown(context.Background()); err != nil {
 				t.Errorf("Failed to shutdown pool: %v", err)
@@ -83,12 +83,12 @@ func TestContextCancellation(t *testing.T) {
 		defer cancel()
 
 		// Call a slow operation that should be cancelled
-		input := map[string]interface{}{
+		operationInput := map[string]interface{}{
 			"duration": 5.0, // 5 seconds - much longer than timeout
 		}
-		var output map[string]interface{}
+		var operationOutput map[string]interface{}
 
-		err := pool.Call(ctx, "slow_operation", input, &output)
+		err := pool.Call(ctx, "slow_operation", operationInput, &operationOutput)
 		if err == nil {
 			t.Error("Expected error due to cancellation, got nil")
 		} else if err != context.DeadlineExceeded {
@@ -100,7 +100,7 @@ func TestContextCancellation(t *testing.T) {
 	})
 
 	t.Run("NormalCompletion", func(t *testing.T) {
-		pool := createTestPool(t, "nc")
+		pool := startCancellationPool(t, "nc")
 		t.Cleanup(func() {
 			if err := pool.Shutdown(context.Background()); err != nil {
 				t.Errorf("Failed to shutdown pool: %v", err)
@@ -110,83 +110,83 @@ func TestContextCancellation(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 
-		input := map[string]interface{}{
+		operationInput := map[string]interface{}{
 			"duration": 0.05, // 50ms - should complete quickly
 		}
-		var output map[string]interface{}
+		var operationOutput map[string]interface{}
 
-		err := pool.Call(ctx, "slow_operation", input, &output)
+		err := pool.Call(ctx, "slow_operation", operationInput, &operationOutput)
 		if err != nil {
 			t.Errorf("Expected successful completion, got error: %v", err)
 		}
 
-		if completed, ok := output["completed"].(bool); !ok || !completed {
+		if completed, ok := operationOutput["completed"].(bool); !ok || !completed {
 			t.Error("Operation did not complete successfully")
 		}
 	})
 
 	t.Run("MultipleConcurrentCancellations", func(t *testing.T) {
-		pool := createTestPoolWithConfig(t, "mc", 3, 3, 1)
+		pool := startCancellationPoolWithLimits(t, "mc", 3, 3, 1)
 		t.Cleanup(func() {
 			if err := pool.Shutdown(context.Background()); err != nil {
 				t.Errorf("Failed to shutdown pool: %v", err)
 			}
 		})
 		// Test multiple concurrent requests with cancellation
-		results := make(chan error, 3)
+		callErrors := make(chan error, 3)
 
 		// Wait longer for worker to be fully ready and connection pool to stabilize
 		time.Sleep(500 * time.Millisecond)
 
-		for i := 0; i < 3; i++ {
-			go func(id int) {
+		for requestIndex := 0; requestIndex < 3; requestIndex++ {
+			go func(requestID int) {
 				// Use longer timeouts to ensure requests start before cancellation
-				ctx, cancel := context.WithTimeout(context.Background(), time.Duration(300+id*100)*time.Millisecond)
+				ctx, cancel := context.WithTimeout(context.Background(), time.Duration(300+requestID*100)*time.Millisecond)
 				defer cancel()
 
-				input := map[string]interface{}{
+				operationInput := map[string]interface{}{
 					"duration": 5.0, // Long enough duration to ensure cancellation happens
-					"id":       id,
+					"id":       requestID,
 				}
-				var output map[string]interface{}
+				var operationOutput map[string]interface{}
 
-				err := pool.Call(ctx, "slow_operation", input, &output)
-				results <- err
-			}(i)
+				err := pool.Call(ctx, "slow_operation", operationInput, &operationOutput)
+				callErrors <- err
+			}(requestIndex)
 		}
 
 		// Give goroutines time to start their requests
 		time.Sleep(100 * time.Millisecond)
 
 		// Collect results
-		errorCount := 0
-		successCount := 0
-		var errors []string
+		failedCalls := 0
+		successfulCalls := 0
+		var callOutcomes []string
 		for i := 0; i < 3; i++ {
-			err := <-results
+			err := <-callErrors
 			if err != nil {
-				errors = append(errors, err.Error())
-				errorCount++
+				callOutcomes = append(callOutcomes, err.Error())
+				failedCalls++
 			} else {
-				errors = append(errors, "nil (completed successfully)")
-				successCount++
+				callOutcomes = append(callOutcomes, "nil (completed successfully)")
+				successfulCalls++
 			}
 		}
 
 		// All operations should either be cancelled or fail due to connection issues
 		// None should complete successfully given the long duration (5s) vs short timeout
-		if successCount > 0 {
-			t.Errorf("Expected no successful completions, got %d. Errors: %v", successCount, errors)
+		if successfulCalls > 0 {
+			t.Errorf("Expected no successful completions, got %d. Errors: %v", successfulCalls, callOutcomes)
 		}
 
 		// At least some operations should encounter errors
-		if errorCount == 0 {
+		if failedCalls == 0 {
 			t.Error("Expected at least some errors, got none")
 		}
 	})
 
 	t.Run("CancellationWithCleanup", func(t *testing.T) {
-		pool := createTestPool(t, "cw")
+		pool := startCancellationPool(t, "cw")
 		t.Cleanup(func() {
 			if err := pool.Shutdown(context.Background()); err != nil {
 				t.Errorf("Failed to shutdown pool: %v", err)
@@ -196,13 +196,13 @@ func TestContextCancellation(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancel()
 
-		input := map[string]interface{}{
+		operationInput := map[string]interface{}{
 			"duration":     5.0,
 			"with_cleanup": true,
 		}
-		var output map[string]interface{}
+		var operationOutput map[string]interface{}
 
-		err := pool.Call(ctx, "operation_with_cleanup", input, &output)
+		err := pool.Call(ctx, "operation_with_cleanup", operationInput, &operationOutput)
 		if err == nil {
 			t.Error("Expected error due to cancellation, got nil")
 		}
@@ -211,16 +211,16 @@ func TestContextCancellation(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 
 		// Verify cleanup happened by calling a check method
-		checkInput := map[string]interface{}{}
-		var checkOutput map[string]interface{}
+		cleanupQuery := map[string]interface{}{}
+		var cleanupStatus map[string]interface{}
 
-		ctx2 := context.Background()
-		err = pool.Call(ctx2, "check_cleanup", checkInput, &checkOutput)
+		cleanupCtx := context.Background()
+		err = pool.Call(cleanupCtx, "check_cleanup", cleanupQuery, &cleanupStatus)
 		if err != nil {
 			t.Errorf("Failed to check cleanup: %v", err)
 		}
 
-		if checkOutput["cleanup_done"] != nil && !checkOutput["cleanup_done"].(bool) {
+		if cleanupStatus["cleanup_done"] != nil && !cleanupStatus["cleanup_done"].(bool) {
 			t.Error("Cleanup was not performed after cancellation")
 		}
 	})
@@ -234,7 +234,7 @@ func TestCancellationLatency(t *testing.T) {
 	}
 
 	// Create and start pool
-	pool := createTestPool(t, "lt")
+	pool := startCancellationPool(t, "lt")
 	t.Cleanup(func() {
 		if err := pool.Shutdown(context.Background()); err != nil {
 			t.Errorf("Failed to shutdown pool: %v", err)
@@ -245,15 +245,15 @@ func TestCancellationLatency(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	// Start a long-running operation
-	done := make(chan error, 1)
-	start := time.Now()
+	callErrCh := make(chan error, 1)
+	callStartedAt := time.Now()
 
 	go func() {
-		input := map[string]interface{}{
+		operationInput := map[string]interface{}{
 			"duration": 10.0, // 10 seconds
 		}
-		var output map[string]interface{}
-		done <- pool.Call(ctx, "slow_operation", input, &output)
+		var operationOutput map[string]interface{}
+		callErrCh <- pool.Call(ctx, "slow_operation", operationInput, &operationOutput)
 	}()
 
 	// Wait a bit then cancel
@@ -261,17 +261,17 @@ func TestCancellationLatency(t *testing.T) {
 	cancel()
 
 	// Wait for the operation to return
-	err := <-done
-	latency := time.Since(start)
+	err := <-callErrCh
+	elapsed := time.Since(callStartedAt)
 
 	if err == nil {
 		t.Error("Expected error due to cancellation, got nil")
 	}
 
 	// Check that cancellation happened within 100ms target
-	if latency > 200*time.Millisecond {
-		t.Errorf("Cancellation took too long: %v (target: < 100ms)", latency)
+	if elapsed > 200*time.Millisecond {
+		t.Errorf("Cancellation took too long: %v (target: < 100ms)", elapsed)
 	}
 
-	t.Logf("Cancellation latency: %v", latency)
+	t.Logf("Cancellation latency: %v", elapsed)
 }

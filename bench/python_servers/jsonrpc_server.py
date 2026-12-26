@@ -35,38 +35,41 @@ class JSONRPCServer:
 
         while self.running:
             try:
-                conn, _ = self.sock.accept()
+                client_socket, _ = self.sock.accept()
                 # Handle each connection in a separate thread
-                thread = threading.Thread(target=self.handle_connection, args=(conn,))
-                thread.daemon = True
-                thread.start()
-            except Exception as e:
+                client_thread = threading.Thread(
+                    target=self.handle_connection,
+                    args=(client_socket,),
+                )
+                client_thread.daemon = True
+                client_thread.start()
+            except Exception as accept_error:
                 if self.running:
-                    print(f"Error accepting connection: {e}")
+                    print(f"Error accepting connection: {accept_error}")
 
     def handle_connection(self, conn):
         """Handle a client connection."""
         try:
             while True:
                 # Read JSON-RPC request
-                data = self.read_message(conn)
-                if not data:
+                request = self.read_message(conn)
+                if not request:
                     break
 
                 # Process request
-                response = self.process_request(data)
+                response = self.process_request(request)
 
                 # Send response
                 self.send_message(conn, response)
-        except Exception as e:
-            print(f"Error handling connection: {e}")
+        except Exception as connection_error:
+            print(f"Error handling connection: {connection_error}")
         finally:
             conn.close()
 
     def read_message(self, conn):
         """Read a JSON message from the connection."""
         # Read until we get a complete JSON object
-        buffer = b""
+        received_bytes = b""
         decoder = json.JSONDecoder()
 
         while True:
@@ -74,22 +77,22 @@ class JSONRPCServer:
             if not chunk:
                 return None
 
-            buffer += chunk
+            received_bytes += chunk
             try:
                 # Try to decode JSON from buffer
-                text = buffer.decode("utf-8")
-                obj, idx = decoder.raw_decode(text)
+                json_text = received_bytes.decode("utf-8")
+                request, request_end = decoder.raw_decode(json_text)
                 # Remove processed data from buffer
-                buffer = text[idx:].encode("utf-8")
-                return obj
+                received_bytes = json_text[request_end:].encode("utf-8")
+                return request
             except (json.JSONDecodeError, UnicodeDecodeError):
                 # Need more data
                 continue
 
     def send_message(self, conn, message):
         """Send a JSON message to the connection."""
-        data = json.dumps(message).encode("utf-8")
-        conn.sendall(data)
+        encoded_message = json.dumps(message).encode("utf-8")
+        conn.sendall(encoded_message)
 
     def process_request(self, request):
         """Process a JSON-RPC request and return a response."""
@@ -97,28 +100,28 @@ class JSONRPCServer:
         if not isinstance(request, dict):
             return self.error_response(None, -32700, "Parse error")
 
-        jsonrpc = request.get("jsonrpc")
-        method = request.get("method")
-        params = request.get("params")
-        req_id = request.get("id")
+        protocol_version = request.get("jsonrpc")
+        method_name = request.get("method")
+        method_params = request.get("params")
+        request_id = request.get("id")
 
         # Validate JSON-RPC version
-        if jsonrpc != "2.0":
-            return self.error_response(req_id, -32600, "Invalid Request")
+        if protocol_version != "2.0":
+            return self.error_response(request_id, -32600, "Invalid Request")
 
         # Check if method exists
-        if method not in METHODS:
-            return self.error_response(req_id, -32601, "Method not found")
+        if method_name not in METHODS:
+            return self.error_response(request_id, -32601, "Method not found")
 
         try:
             # Call the method
-            result = METHODS[method](params)
+            method_result = METHODS[method_name](method_params)
 
             # Return success response
-            return {"jsonrpc": "2.0", "result": result, "id": req_id}
-        except Exception as e:
+            return {"jsonrpc": "2.0", "result": method_result, "id": request_id}
+        except Exception as method_error:
             # Return error response
-            return self.error_response(req_id, -32603, f"Internal error: {str(e)}")
+            return self.error_response(request_id, -32603, f"Internal error: {str(method_error)}")
 
     def error_response(self, req_id, code, message):
         """Create an error response."""
@@ -144,13 +147,13 @@ def main():
         sys.exit(1)
 
     socket_path = sys.argv[1]
-    server = JSONRPCServer(socket_path)
+    jsonrpc_server = JSONRPCServer(socket_path)
 
     try:
-        server.start()
+        jsonrpc_server.start()
     except KeyboardInterrupt:
         print("\nShutting down JSON-RPC server...")
-        server.stop()
+        jsonrpc_server.stop()
 
 
 if __name__ == "__main__":

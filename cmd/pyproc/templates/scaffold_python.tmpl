@@ -40,28 +40,28 @@ def process(req: Dict[str, Any]) -> Dict[str, Any]:
         Dictionary with 'result', 'status', and optional 'error'
     """
     try:
-        data = req.get('data')
-        config = req.get('config', {})
+        input_data = req.get('data')
+        processing_config = req.get('config', {})
         
         # Your processing logic here
-        result = {
-            'processed_data': data,
+        process_result = {
+            'processed_data': input_data,
             'metadata': {
                 'timestamp': __import__('time').time(),
-                'config_used': config
+                'config_used': processing_config
             }
         }
         
         return {
-            'result': result,
+            'result': process_result,
             'status': 'success'
         }
-    except Exception as e:
-        logger.error(f"Processing error: {e}")
+    except Exception as processing_error:
+        logger.error(f"Processing error: {processing_error}")
         return {
             'result': None,
             'status': 'error',
-            'error': str(e)
+            'error': str(processing_error)
         }
 
 @expose
@@ -76,12 +76,12 @@ def analyze(req: Dict[str, Any]) -> Dict[str, Any]:
         Dictionary with 'summary' and 'details'
     """
     items = req.get('items', [])
-    options = req.get('options', {})
+    analysis_options = req.get('options', {})
     
     # Perform analysis
     summary = {
         'total_items': len(items),
-        'processing_options': options,
+        'processing_options': analysis_options,
         'statistics': {
             # Add your analysis metrics here
             'avg': sum(len(str(item)) for item in items) / len(items) if items else 0,
@@ -91,10 +91,10 @@ def analyze(req: Dict[str, Any]) -> Dict[str, Any]:
     }
     
     # Process each item
-    details = []
-    for i, item in enumerate(items):
-        detail = {
-            'index': i,
+    item_details = []
+    for item_index, item in enumerate(items):
+        item_detail = {
+            'index': item_index,
             'item': item,
             'analysis': {
                 # Add item-specific analysis here
@@ -102,11 +102,11 @@ def analyze(req: Dict[str, Any]) -> Dict[str, Any]:
                 'type': type(item).__name__
             }
         }
-        details.append(detail)
+        item_details.append(item_detail)
     
     return {
         'summary': summary,
-        'details': details
+        'details': item_details
     }
 
 @expose
@@ -123,31 +123,31 @@ def batch_process(req: Dict[str, Any]) -> Dict[str, Any]:
     """
     batch = req.get('batch', [])
     
-    results = []
-    errors = []
+    processed_items = []
+    item_errors = []
     
     for item in batch:
         try:
             # Process each item
-            result = {
+            item_result = {
                 'input': item,
                 'output': transform_item(item),
                 'success': True
             }
-            results.append(result)
-        except Exception as e:
-            errors.append({
+            processed_items.append(item_result)
+        except Exception as item_error:
+            item_errors.append({
                 'input': item,
-                'error': str(e)
+                'error': str(item_error)
             })
     
     return {
-        'results': results,
-        'errors': errors,
+        'results': processed_items,
+        'errors': item_errors,
         'statistics': {
             'total': len(batch),
-            'successful': len(results),
-            'failed': len(errors)
+            'successful': len(processed_items),
+            'failed': len(item_errors)
         }
     }
 
@@ -162,15 +162,15 @@ def health_check(req: Dict[str, Any]) -> Dict[str, Any]:
     import psutil
     import time
     
-    process = psutil.Process()
+    worker_process = psutil.Process()
     
     return {
         'status': 'healthy',
         'timestamp': time.time(),
         'metrics': {
-            'memory_mb': process.memory_info().rss / 1024 / 1024,
-            'cpu_percent': process.cpu_percent(),
-            'num_threads': process.num_threads(),
+            'memory_mb': worker_process.memory_info().rss / 1024 / 1024,
+            'cpu_percent': worker_process.cpu_percent(),
+            'num_threads': worker_process.num_threads(),
         },
         'worker_info': {
             'name': '{{.Name}}',
@@ -192,9 +192,9 @@ def transform_item(item: Any) -> Any:
     elif isinstance(item, (int, float)):
         return item * 2
     elif isinstance(item, list):
-        return [transform_item(x) for x in item]
+        return [transform_item(element) for element in item]
     elif isinstance(item, dict):
-        return {k: transform_item(v) for k, v in item.items()}
+        return {key: transform_item(value) for key, value in item.items()}
     else:
         return item
 

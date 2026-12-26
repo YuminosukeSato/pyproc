@@ -17,8 +17,8 @@ import (
 
 // Global variables for Python server processes
 var (
-	pythonServers map[string]*exec.Cmd
-	serversMutex  sync.Mutex
+	rpcServerProcesses map[string]*exec.Cmd
+	rpcServersMu       sync.Mutex
 )
 
 // TestMain sets up and tears down Python RPC servers
@@ -30,27 +30,27 @@ func TestMain(m *testing.M) {
 	}
 
 	// Run tests
-	code := m.Run()
+	exitCode := m.Run()
 
 	// Cleanup
 	stopPythonServers()
 
-	os.Exit(code)
+	os.Exit(exitCode)
 }
 
 // startPythonServers starts all Python RPC server processes
 func startPythonServers() error {
-	pythonServers = make(map[string]*exec.Cmd)
+	rpcServerProcesses = make(map[string]*exec.Cmd)
 
 	// Get the project root directory
 	projectRoot := getProjectRoot()
-	serversDir := filepath.Join(projectRoot, "bench", "python_servers")
+	serverScriptsDir := filepath.Join(projectRoot, "bench", "python_servers")
 
 	// Define server configurations
-	servers := []struct {
-		name   string
-		script string
-		socket string
+	serverConfigs := []struct {
+		protocolName string
+		script       string
+		socketPath   string
 	}{
 		{"jsonrpc", "jsonrpc_server.py", "/tmp/bench-jsonrpc.sock"},
 		{"xmlrpc", "xmlrpc_server.py", "/tmp/bench-xmlrpc.sock"},
@@ -58,8 +58,8 @@ func startPythonServers() error {
 	}
 
 	// Start each server
-	for _, server := range servers {
-		scriptPath := filepath.Join(serversDir, server.script)
+	for _, serverConfig := range serverConfigs {
+		scriptPath := filepath.Join(serverScriptsDir, serverConfig.script)
 
 		// Check if script exists
 		if _, err := os.Stat(scriptPath); os.IsNotExist(err) {
@@ -68,19 +68,19 @@ func startPythonServers() error {
 			continue
 		}
 
-		cmd := exec.Command("python3", scriptPath, server.socket)
-		cmd.Dir = serversDir
+		serverCmd := exec.Command("python3", scriptPath, serverConfig.socketPath)
+		serverCmd.Dir = serverScriptsDir
 
 		// Set Python path to include the servers directory
-		cmd.Env = append(os.Environ(),
-			fmt.Sprintf("PYTHONPATH=%s:%s", serversDir, os.Getenv("PYTHONPATH")))
+		serverCmd.Env = append(os.Environ(),
+			fmt.Sprintf("PYTHONPATH=%s:%s", serverScriptsDir, os.Getenv("PYTHONPATH")))
 
 		// Start the server
-		if err := cmd.Start(); err != nil {
-			return fmt.Errorf("failed to start %s server: %w", server.name, err)
+		if err := serverCmd.Start(); err != nil {
+			return fmt.Errorf("failed to start %s server: %w", serverConfig.protocolName, err)
 		}
 
-		pythonServers[server.name] = cmd
+		rpcServerProcesses[serverConfig.protocolName] = serverCmd
 
 		// Give server time to start
 		time.Sleep(500 * time.Millisecond)
@@ -91,50 +91,50 @@ func startPythonServers() error {
 
 // stopPythonServers stops all Python RPC server processes
 func stopPythonServers() {
-	serversMutex.Lock()
-	defer serversMutex.Unlock()
+	rpcServersMu.Lock()
+	defer rpcServersMu.Unlock()
 
-	for name, cmd := range pythonServers {
-		if cmd != nil && cmd.Process != nil {
+	for protocolName, serverCmd := range rpcServerProcesses {
+		if serverCmd != nil && serverCmd.Process != nil {
 			// Try graceful shutdown first
-			_ = cmd.Process.Signal(os.Interrupt)
+			_ = serverCmd.Process.Signal(os.Interrupt)
 
 			// Wait a bit for graceful shutdown
-			done := make(chan error, 1)
+			processExited := make(chan error, 1)
 			go func() {
-				done <- cmd.Wait()
+				processExited <- serverCmd.Wait()
 			}()
 
 			select {
-			case <-done:
+			case <-processExited:
 				// Process exited gracefully
 			case <-time.After(2 * time.Second):
 				// Force kill if not exited
-				_ = cmd.Process.Kill()
+				_ = serverCmd.Process.Kill()
 			}
 
-			fmt.Printf("Stopped %s server\n", name)
+			fmt.Printf("Stopped %s server\n", protocolName)
 		}
 	}
 
 	// Clean up socket files
-	sockets := []string{
+	socketPaths := []string{
 		"/tmp/bench-jsonrpc.sock",
 		"/tmp/bench-xmlrpc.sock",
 		"/tmp/bench-msgpack.sock",
 		"/tmp/bench-pyproc.sock",
 	}
 
-	for _, socket := range sockets {
-		_ = os.Remove(socket)
+	for _, socketPath := range socketPaths {
+		_ = os.Remove(socketPath)
 	}
 }
 
 // getProjectRoot returns the project root directory
 func getProjectRoot() string {
 	// Get the directory of the current file
-	_, filename, _, _ := runtime.Caller(0)
-	dir := filepath.Dir(filename)
+	_, sourceFile, _, _ := runtime.Caller(0)
+	dir := filepath.Dir(sourceFile)
 
 	// Go up to the project root (assuming we're in bench/)
 	return filepath.Dir(dir)
@@ -143,30 +143,30 @@ func getProjectRoot() string {
 // BenchmarkRPCProtocols compares different RPC protocols
 func BenchmarkRPCProtocols(b *testing.B) {
 	// Create clients for each protocol
-	clients := []struct {
-		name   string
-		client rpc_clients.RPCClient
-		socket string
+	protocols := []struct {
+		protocolName string
+		client       rpc_clients.RPCClient
+		socketPath   string
 	}{
 		{
-			name:   "pyproc",
-			client: rpc_clients.NewPyprocClient("python3", "../examples/basic/worker.py"),
-			socket: "/tmp/bench-pyproc.sock",
+			protocolName: "pyproc",
+			client:       rpc_clients.NewPyprocClient("python3", "../examples/basic/worker.py"),
+			socketPath:   "/tmp/bench-pyproc.sock",
 		},
 		{
-			name:   "json-rpc",
-			client: rpc_clients.NewJSONRPCClient(),
-			socket: "/tmp/bench-jsonrpc.sock",
+			protocolName: "json-rpc",
+			client:       rpc_clients.NewJSONRPCClient(),
+			socketPath:   "/tmp/bench-jsonrpc.sock",
 		},
 		{
-			name:   "xml-rpc",
-			client: rpc_clients.NewXMLRPCClient(),
-			socket: "/tmp/bench-xmlrpc.sock",
+			protocolName: "xml-rpc",
+			client:       rpc_clients.NewXMLRPCClient(),
+			socketPath:   "/tmp/bench-xmlrpc.sock",
 		},
 		{
-			name:   "msgpack-rpc",
-			client: rpc_clients.NewMsgpackRPCClient(),
-			socket: "/tmp/bench-msgpack.sock",
+			protocolName: "msgpack-rpc",
+			client:       rpc_clients.NewMsgpackRPCClient(),
+			socketPath:   "/tmp/bench-msgpack.sock",
 		},
 	}
 
@@ -178,15 +178,15 @@ func BenchmarkRPCProtocols(b *testing.B) {
 	}
 
 	// Run benchmarks for each combination
-	for _, clientConfig := range clients {
+	for _, clientConfig := range protocols {
 		for _, payload := range payloads {
-			benchName := fmt.Sprintf("%s/%s", clientConfig.name, payload.Size)
+			benchmarkName := fmt.Sprintf("%s/%s", clientConfig.protocolName, payload.Size)
 
-			b.Run(benchName, func(b *testing.B) {
+			b.Run(benchmarkName, func(b *testing.B) {
 				// Connect to server
-				err := clientConfig.client.Connect(clientConfig.socket)
+				err := clientConfig.client.Connect(clientConfig.socketPath)
 				if err != nil {
-					b.Skipf("Failed to connect to %s: %v", clientConfig.name, err)
+					b.Skipf("Failed to connect to %s: %v", clientConfig.protocolName, err)
 					return
 				}
 				defer func() { _ = clientConfig.client.Close() }()
@@ -194,8 +194,8 @@ func BenchmarkRPCProtocols(b *testing.B) {
 				// Warmup
 				ctx := context.Background()
 				for i := 0; i < 100; i++ {
-					var result map[string]interface{}
-					_ = clientConfig.client.Call(ctx, payload.Method, payload.Data, &result)
+					var rpcResult map[string]interface{}
+					_ = clientConfig.client.Call(ctx, payload.Method, payload.Data, &rpcResult)
 				}
 
 				// Reset timer after warmup
@@ -203,8 +203,8 @@ func BenchmarkRPCProtocols(b *testing.B) {
 
 				// Run benchmark
 				for i := 0; i < b.N; i++ {
-					var result map[string]interface{}
-					if err := clientConfig.client.Call(ctx, payload.Method, payload.Data, &result); err != nil {
+					var rpcResult map[string]interface{}
+					if err := clientConfig.client.Call(ctx, payload.Method, payload.Data, &rpcResult); err != nil {
 						b.Fatalf("Call failed: %v", err)
 					}
 				}
@@ -218,36 +218,36 @@ func BenchmarkRPCProtocols(b *testing.B) {
 
 // BenchmarkRPCLatency measures latency percentiles for each protocol
 func BenchmarkRPCLatency(b *testing.B) {
-	clients := []struct {
-		name   string
-		client rpc_clients.RPCClient
-		socket string
+	protocols := []struct {
+		protocolName string
+		client       rpc_clients.RPCClient
+		socketPath   string
 	}{
 		{
-			name:   "pyproc",
-			client: rpc_clients.NewPyprocClient("python3", "../examples/basic/worker.py"),
-			socket: "/tmp/bench-pyproc.sock",
+			protocolName: "pyproc",
+			client:       rpc_clients.NewPyprocClient("python3", "../examples/basic/worker.py"),
+			socketPath:   "/tmp/bench-pyproc.sock",
 		},
 		{
-			name:   "json-rpc",
-			client: rpc_clients.NewJSONRPCClient(),
-			socket: "/tmp/bench-jsonrpc.sock",
+			protocolName: "json-rpc",
+			client:       rpc_clients.NewJSONRPCClient(),
+			socketPath:   "/tmp/bench-jsonrpc.sock",
 		},
 		{
-			name:   "msgpack-rpc",
-			client: rpc_clients.NewMsgpackRPCClient(),
-			socket: "/tmp/bench-msgpack.sock",
+			protocolName: "msgpack-rpc",
+			client:       rpc_clients.NewMsgpackRPCClient(),
+			socketPath:   "/tmp/bench-msgpack.sock",
 		},
 	}
 
 	payload := rpc_clients.SmallPayload()
 
-	for _, clientConfig := range clients {
-		b.Run(clientConfig.name, func(b *testing.B) {
+	for _, clientConfig := range protocols {
+		b.Run(clientConfig.protocolName, func(b *testing.B) {
 			// Connect to server
-			err := clientConfig.client.Connect(clientConfig.socket)
+			err := clientConfig.client.Connect(clientConfig.socketPath)
 			if err != nil {
-				b.Skipf("Failed to connect to %s: %v", clientConfig.name, err)
+				b.Skipf("Failed to connect to %s: %v", clientConfig.protocolName, err)
 				return
 			}
 			defer func() { _ = clientConfig.client.Close() }()
@@ -255,31 +255,31 @@ func BenchmarkRPCLatency(b *testing.B) {
 			// Warmup
 			ctx := context.Background()
 			for i := 0; i < 100; i++ {
-				var result map[string]interface{}
-				_ = clientConfig.client.Call(ctx, payload.Method, payload.Data, &result)
+				var rpcResult map[string]interface{}
+				_ = clientConfig.client.Call(ctx, payload.Method, payload.Data, &rpcResult)
 			}
 
 			// Collect latency measurements
-			latencies := make([]time.Duration, b.N)
+			callLatencies := make([]time.Duration, b.N)
 			b.ResetTimer()
 
 			for i := 0; i < b.N; i++ {
-				start := time.Now()
-				var result map[string]interface{}
-				if err := clientConfig.client.Call(ctx, payload.Method, payload.Data, &result); err != nil {
+				callStart := time.Now()
+				var rpcResult map[string]interface{}
+				if err := clientConfig.client.Call(ctx, payload.Method, payload.Data, &rpcResult); err != nil {
 					b.Fatalf("Call failed: %v", err)
 				}
-				latencies[i] = time.Since(start)
+				callLatencies[i] = time.Since(callStart)
 			}
 
 			// Calculate percentiles
-			sort.Slice(latencies, func(i, j int) bool {
-				return latencies[i] < latencies[j]
+			sort.Slice(callLatencies, func(i, j int) bool {
+				return callLatencies[i] < callLatencies[j]
 			})
 
-			p50 := latencies[len(latencies)*50/100]
-			p95 := latencies[len(latencies)*95/100]
-			p99 := latencies[len(latencies)*99/100]
+			p50 := callLatencies[len(callLatencies)*50/100]
+			p95 := callLatencies[len(callLatencies)*95/100]
+			p99 := callLatencies[len(callLatencies)*99/100]
 
 			// Report metrics
 			b.ReportMetric(float64(p50.Microseconds()), "p50_μs")
@@ -291,54 +291,54 @@ func BenchmarkRPCLatency(b *testing.B) {
 
 // BenchmarkRPCParallel tests parallel request handling
 func BenchmarkRPCParallel(b *testing.B) {
-	clients := []struct {
-		name   string
-		client func() rpc_clients.RPCClient
-		socket string
+	protocols := []struct {
+		protocolName string
+		client       func() rpc_clients.RPCClient
+		socketPath   string
 	}{
 		{
-			name: "pyproc",
+			protocolName: "pyproc",
 			client: func() rpc_clients.RPCClient {
 				return rpc_clients.NewPyprocClient("python3", "../examples/basic/worker.py")
 			},
-			socket: "/tmp/bench-pyproc.sock",
+			socketPath: "/tmp/bench-pyproc.sock",
 		},
 		{
-			name: "json-rpc",
+			protocolName: "json-rpc",
 			client: func() rpc_clients.RPCClient {
 				return rpc_clients.NewJSONRPCClient()
 			},
-			socket: "/tmp/bench-jsonrpc.sock",
+			socketPath: "/tmp/bench-jsonrpc.sock",
 		},
 	}
 
 	payload := rpc_clients.SmallPayload()
 
-	for _, clientConfig := range clients {
-		b.Run(clientConfig.name, func(b *testing.B) {
+	for _, clientConfig := range protocols {
+		b.Run(clientConfig.protocolName, func(b *testing.B) {
 			// Create a client for testing connection
-			testClient := clientConfig.client()
-			if err := testClient.Connect(clientConfig.socket); err != nil {
-				b.Skipf("Failed to connect to %s: %v", clientConfig.name, err)
+			probeClient := clientConfig.client()
+			if err := probeClient.Connect(clientConfig.socketPath); err != nil {
+				b.Skipf("Failed to connect to %s: %v", clientConfig.protocolName, err)
 				return
 			}
-			_ = testClient.Close()
+			_ = probeClient.Close()
 
 			b.ResetTimer()
 
 			b.RunParallel(func(pb *testing.PB) {
 				// Each goroutine gets its own client
 				client := clientConfig.client()
-				if err := client.Connect(clientConfig.socket); err != nil {
+				if err := client.Connect(clientConfig.socketPath); err != nil {
 					b.Fatalf("Failed to connect: %v", err)
 				}
 				defer func() { _ = client.Close() }()
 
 				ctx := context.Background()
-				var result map[string]interface{}
+				var rpcResult map[string]interface{}
 
 				for pb.Next() {
-					if err := client.Call(ctx, payload.Method, payload.Data, &result); err != nil {
+					if err := client.Call(ctx, payload.Method, payload.Data, &rpcResult); err != nil {
 						b.Fatalf("Call failed: %v", err)
 					}
 				}

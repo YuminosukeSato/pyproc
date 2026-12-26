@@ -34,48 +34,48 @@ func TestMetricsSnapshot(t *testing.T) {
 	metrics.PoolUtilization.Store(75)
 	metrics.QueueDepth.Store(2)
 
-	snap := metrics.GetMetricsSnapshot()
-	if snap.ConnectionsCreated != 2 || snap.RequestsTotal != 3 {
-		t.Fatalf("unexpected snapshot: %+v", snap)
+	snapshot := metrics.GetMetricsSnapshot()
+	if snapshot.ConnectionsCreated != 2 || snapshot.RequestsTotal != 3 {
+		t.Fatalf("unexpected snapshot: %+v", snapshot)
 	}
-	if snap.PoolUtilization != 0.75 {
-		t.Fatalf("expected utilization 0.75, got %f", snap.PoolUtilization)
+	if snapshot.PoolUtilization != 0.75 {
+		t.Fatalf("expected utilization 0.75, got %f", snapshot.PoolUtilization)
 	}
 }
 
 func TestPoolWithMetricsReset(t *testing.T) {
-	pm := &PoolWithMetrics{Pool: &Pool{}, metrics: NewPoolMetrics()}
-	pm.metrics.RequestsTotal.Store(5)
-	pm.ResetMetrics()
-	if pm.metrics.RequestsTotal.Load() != 0 {
+	metricsPool := &PoolWithMetrics{Pool: &Pool{}, metrics: NewPoolMetrics()}
+	metricsPool.metrics.RequestsTotal.Store(5)
+	metricsPool.ResetMetrics()
+	if metricsPool.metrics.RequestsTotal.Load() != 0 {
 		t.Fatalf("metrics were not reset")
 	}
-	snap := pm.GetMetrics()
-	if snap.Timestamp.IsZero() {
+	snapshot := metricsPool.GetMetrics()
+	if snapshot.Timestamp.IsZero() {
 		t.Fatalf("timestamp should be set in snapshot")
 	}
 }
 
 func TestNewPoolWithMetrics_InvalidConfig(t *testing.T) {
-	opts := PoolOptions{
+	poolOptions := PoolOptions{
 		Config: PoolConfig{Workers: 0},
 	}
-	_, err := NewPoolWithMetrics(opts, nil)
+	_, err := NewPoolWithMetrics(poolOptions, nil)
 	if err == nil {
 		t.Error("expected error for zero workers")
 	}
 }
 
 func TestNewPoolWithMetrics_Valid(t *testing.T) {
-	opts := PoolOptions{
+	poolOptions := PoolOptions{
 		Config:       PoolConfig{Workers: 1},
 		WorkerConfig: WorkerConfig{SocketPath: "/tmp/test.sock"},
 	}
-	pm, err := NewPoolWithMetrics(opts, nil)
+	metricsPool, err := NewPoolWithMetrics(poolOptions, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if pm.Pool == nil || pm.metrics == nil {
+	if metricsPool.Pool == nil || metricsPool.metrics == nil {
 		t.Error("pool or metrics is nil")
 	}
 }
@@ -83,7 +83,7 @@ func TestNewPoolWithMetrics_Valid(t *testing.T) {
 func TestPoolWithMetrics_Call(t *testing.T) {
 	requireUnixSocket(t)
 
-	opts := PoolOptions{
+	poolOptions := PoolOptions{
 		Config: PoolConfig{Workers: 1, MaxInFlight: 5},
 		WorkerConfig: WorkerConfig{
 			SocketPath:   "/tmp/test-pool-metrics-call.sock",
@@ -92,30 +92,30 @@ func TestPoolWithMetrics_Call(t *testing.T) {
 		},
 	}
 
-	pm, err := NewPoolWithMetrics(opts, nil)
+	metricsPool, err := NewPoolWithMetrics(poolOptions, nil)
 	if err != nil {
 		t.Fatalf("failed to create pool: %v", err)
 	}
 
 	ctx := context.Background()
-	if err := pm.Start(ctx); err != nil {
+	if err := metricsPool.Start(ctx); err != nil {
 		t.Fatalf("failed to start pool: %v", err)
 	}
-	defer func() { _ = pm.Shutdown(ctx) }()
+	defer func() { _ = metricsPool.Shutdown(ctx) }()
 
 	time.Sleep(100 * time.Millisecond)
 
-	var output map[string]interface{}
-	err = pm.Call(ctx, "predict", map[string]interface{}{"value": 10}, &output)
+	var predictOutput map[string]interface{}
+	err = metricsPool.Call(ctx, "predict", map[string]interface{}{"value": 10}, &predictOutput)
 	if err != nil {
 		t.Fatalf("Call failed: %v", err)
 	}
 
-	snap := pm.GetMetrics()
-	if snap.RequestsTotal != 1 {
-		t.Errorf("expected 1 total request, got %d", snap.RequestsTotal)
+	snapshot := metricsPool.GetMetrics()
+	if snapshot.RequestsTotal != 1 {
+		t.Errorf("expected 1 total request, got %d", snapshot.RequestsTotal)
 	}
-	if snap.RequestsSucceeded != 1 {
-		t.Errorf("expected 1 succeeded request, got %d", snap.RequestsSucceeded)
+	if snapshot.RequestsSucceeded != 1 {
+		t.Errorf("expected 1 succeeded request, got %d", snapshot.RequestsSucceeded)
 	}
 }

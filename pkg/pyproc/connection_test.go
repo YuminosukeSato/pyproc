@@ -18,57 +18,57 @@ func TestConnectToWorker_Success(t *testing.T) {
 	defer func() { _ = listener.Close() }()
 
 	go func() {
-		conn, err := listener.Accept()
+		serverConn, err := listener.Accept()
 		if err != nil {
 			return
 		}
-		_ = conn.Close()
+		_ = serverConn.Close()
 	}()
 
-	conn, err := ConnectToWorker(socketPath, 5*time.Second)
+	clientConn, err := ConnectToWorker(socketPath, 5*time.Second)
 	if err != nil {
 		t.Fatalf("ConnectToWorker failed: %v", err)
 	}
-	defer func() { _ = conn.Close() }()
+	defer func() { _ = clientConn.Close() }()
 }
 
 func TestConnectToWorker_Timeout(t *testing.T) {
 	requireUnixSocket(t)
 	socketPath := tempSocketPath(t, "connect-timeout")
 
-	start := time.Now()
+	connectStart := time.Now()
 	_, err := ConnectToWorker(socketPath, 200*time.Millisecond)
-	elapsed := time.Since(start)
+	connectDuration := time.Since(connectStart)
 
 	if err == nil {
 		t.Error("expected error for non-existent socket")
 	}
 
-	if elapsed < 200*time.Millisecond {
-		t.Errorf("expected to wait at least 200ms, waited %v", elapsed)
+	if connectDuration < 200*time.Millisecond {
+		t.Errorf("expected to wait at least 200ms, waited %v", connectDuration)
 	}
 
-	if elapsed > 500*time.Millisecond {
-		t.Errorf("expected to timeout around 200ms, waited %v", elapsed)
+	if connectDuration > 500*time.Millisecond {
+		t.Errorf("expected to timeout around 200ms, waited %v", connectDuration)
 	}
 }
 
-func TestSleepWithCtx_NormalCompletion(t *testing.T) {
+func TestWaitForConnectRetry_NormalCompletion(t *testing.T) {
 	ctx := context.Background()
-	start := time.Now()
+	waitStart := time.Now()
 
-	err := sleepWithCtx(ctx, 50*time.Millisecond)
+	err := waitForConnectRetry(ctx, 50*time.Millisecond)
 
-	elapsed := time.Since(start)
+	waitDuration := time.Since(waitStart)
 	if err != nil {
 		t.Errorf("expected no error, got %v", err)
 	}
-	if elapsed < 50*time.Millisecond {
-		t.Errorf("expected to sleep at least 50ms, slept %v", elapsed)
+	if waitDuration < 50*time.Millisecond {
+		t.Errorf("expected to sleep at least 50ms, slept %v", waitDuration)
 	}
 }
 
-func TestSleepWithCtx_ContextCanceled(t *testing.T) {
+func TestWaitForConnectRetry_ContextCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	go func() {
@@ -76,24 +76,24 @@ func TestSleepWithCtx_ContextCanceled(t *testing.T) {
 		cancel()
 	}()
 
-	start := time.Now()
-	err := sleepWithCtx(ctx, 1*time.Second)
-	elapsed := time.Since(start)
+	waitStart := time.Now()
+	err := waitForConnectRetry(ctx, 1*time.Second)
+	waitDuration := time.Since(waitStart)
 
 	if err == nil {
 		t.Error("expected context canceled error")
 	}
 
-	if elapsed > 100*time.Millisecond {
-		t.Errorf("expected early exit on cancel, waited %v", elapsed)
+	if waitDuration > 100*time.Millisecond {
+		t.Errorf("expected early exit on cancel, waited %v", waitDuration)
 	}
 }
 
-func TestSleepWithCtx_ContextAlreadyCanceled(t *testing.T) {
+func TestWaitForConnectRetry_ContextAlreadyCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := sleepWithCtx(ctx, 1*time.Second)
+	err := waitForConnectRetry(ctx, 1*time.Second)
 	if err == nil {
 		t.Error("expected context canceled error")
 	}
@@ -104,21 +104,21 @@ func TestConnectToWorker_TimeoutDuringSleep(t *testing.T) {
 	socketPath := tempSocketPath(t, "connect-timeout-sleep")
 
 	// Use very short timeout to ensure timeout occurs during sleep
-	// The timeout must be shorter than defaultSleepDuration (100ms) but long enough
+	// The timeout must be shorter than connectRetryInterval (100ms) but long enough
 	// for the first dial attempt to complete. Testing multiple times increases
 	// the likelihood of hitting the sleep-during-timeout code path.
 	for i := 0; i < 5; i++ {
-		start := time.Now()
+		connectStart := time.Now()
 		_, err := ConnectToWorker(socketPath, 10*time.Millisecond)
-		elapsed := time.Since(start)
+		connectDuration := time.Since(connectStart)
 
 		if err == nil {
 			t.Error("expected error for non-existent socket")
 		}
 
 		// Should timeout quickly
-		if elapsed > 150*time.Millisecond {
-			t.Errorf("expected to timeout quickly, waited %v", elapsed)
+		if connectDuration > 150*time.Millisecond {
+			t.Errorf("expected to timeout quickly, waited %v", connectDuration)
 		}
 	}
 }
@@ -131,21 +131,21 @@ func TestConnectToWorker_TimeoutAfterSleep(t *testing.T) {
 	// sleep completes successfully. Try multiple times to increase likelihood
 	// of hitting the select case <-ctx.Done() path (line 20-21 in connection.go)
 	for i := 0; i < 10; i++ {
-		start := time.Now()
+		connectStart := time.Now()
 		_, err := ConnectToWorker(socketPath, 120*time.Millisecond)
-		elapsed := time.Since(start)
+		connectDuration := time.Since(connectStart)
 
 		if err == nil {
 			t.Error("expected error for non-existent socket")
 		}
 
 		// Should wait for at least one sleep cycle
-		if elapsed < 80*time.Millisecond {
-			t.Errorf("iteration %d: expected to wait at least 80ms, waited %v", i, elapsed)
+		if connectDuration < 80*time.Millisecond {
+			t.Errorf("iteration %d: expected to wait at least 80ms, waited %v", i, connectDuration)
 		}
 
-		if elapsed > 200*time.Millisecond {
-			t.Errorf("iteration %d: expected to timeout around 120ms, waited %v", i, elapsed)
+		if connectDuration > 200*time.Millisecond {
+			t.Errorf("iteration %d: expected to timeout around 120ms, waited %v", i, connectDuration)
 		}
 	}
 }

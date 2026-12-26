@@ -36,95 +36,95 @@ func TestTimeoutErrorMessagesAndUnwrap(t *testing.T) {
 }
 
 func TestTimeoutDuration(t *testing.T) {
-	start := time.Unix(0, 0)
-	if got := timeoutDuration(start, time.Time{}); got != 0 {
+	callStartedAt := time.Unix(0, 0)
+	if got := timeoutDuration(callStartedAt, time.Time{}); got != 0 {
 		t.Fatalf("expected zero duration for zero deadline, got %s", got)
 	}
 
-	if got := timeoutDuration(start, start.Add(-time.Second)); got != 0 {
+	if got := timeoutDuration(callStartedAt, callStartedAt.Add(-time.Second)); got != 0 {
 		t.Fatalf("expected zero duration for negative deadline, got %s", got)
 	}
 
-	if got := timeoutDuration(start, start.Add(time.Second)); got != time.Second {
+	if got := timeoutDuration(callStartedAt, callStartedAt.Add(time.Second)); got != time.Second {
 		t.Fatalf("expected 1s duration, got %s", got)
 	}
 }
 
 func TestEffectiveDeadline(t *testing.T) {
-	start := time.Unix(0, 0)
+	callStartedAt := time.Unix(0, 0)
 
 	// Context deadline wins when shortest.
-	ctxDeadline := start.Add(50 * time.Millisecond)
+	ctxDeadline := callStartedAt.Add(50 * time.Millisecond)
 	ctx, cancel := context.WithDeadline(context.Background(), ctxDeadline)
 	t.Cleanup(cancel)
-	perCall := 100 * time.Millisecond
-	deadline, kind, ok := effectiveDeadline(ctx, start, &perCall, 200*time.Millisecond)
-	if !ok || kind != TimeoutKindContext || !deadline.Equal(ctxDeadline) {
-		t.Fatalf("unexpected deadline selection: ok=%v kind=%s deadline=%v", ok, kind, deadline)
+	perCallTimeout := 100 * time.Millisecond
+	deadline, source, hasDeadline := effectiveDeadline(ctx, callStartedAt, &perCallTimeout, 200*time.Millisecond)
+	if !hasDeadline || source != TimeoutKindContext || !deadline.Equal(ctxDeadline) {
+		t.Fatalf("unexpected deadline selection: ok=%v kind=%s deadline=%v", hasDeadline, source, deadline)
 	}
 
 	// Per-call wins when shortest.
-	perCall = 20 * time.Millisecond
-	deadline, kind, ok = effectiveDeadline(ctx, start, &perCall, 200*time.Millisecond)
-	if !ok || kind != TimeoutKindPerCall || !deadline.Equal(start.Add(perCall)) {
-		t.Fatalf("unexpected per-call deadline: ok=%v kind=%s deadline=%v", ok, kind, deadline)
+	perCallTimeout = 20 * time.Millisecond
+	deadline, source, hasDeadline = effectiveDeadline(ctx, callStartedAt, &perCallTimeout, 200*time.Millisecond)
+	if !hasDeadline || source != TimeoutKindPerCall || !deadline.Equal(callStartedAt.Add(perCallTimeout)) {
+		t.Fatalf("unexpected per-call deadline: ok=%v kind=%s deadline=%v", hasDeadline, source, deadline)
 	}
 
 	// Transport wins when no context/per-call.
-	deadline, kind, ok = effectiveDeadline(context.Background(), start, nil, 30*time.Millisecond)
-	if !ok || kind != TimeoutKindTransport || !deadline.Equal(start.Add(30*time.Millisecond)) {
-		t.Fatalf("unexpected transport deadline: ok=%v kind=%s deadline=%v", ok, kind, deadline)
+	deadline, source, hasDeadline = effectiveDeadline(context.Background(), callStartedAt, nil, 30*time.Millisecond)
+	if !hasDeadline || source != TimeoutKindTransport || !deadline.Equal(callStartedAt.Add(30*time.Millisecond)) {
+		t.Fatalf("unexpected transport deadline: ok=%v kind=%s deadline=%v", hasDeadline, source, deadline)
 	}
 
 	// No deadlines at all.
-	deadline, kind, ok = effectiveDeadline(context.Background(), start, nil, 0)
-	if ok || kind != "" || !deadline.IsZero() {
-		t.Fatalf("expected no deadline, got ok=%v kind=%s deadline=%v", ok, kind, deadline)
+	deadline, source, hasDeadline = effectiveDeadline(context.Background(), callStartedAt, nil, 0)
+	if hasDeadline || source != "" || !deadline.IsZero() {
+		t.Fatalf("expected no deadline, got ok=%v kind=%s deadline=%v", hasDeadline, source, deadline)
 	}
 }
 
-type deadlineLessContext struct{}
+type expiredContextWithoutDeadline struct{}
 
-func (deadlineLessContext) Deadline() (time.Time, bool) { return time.Time{}, false }
-func (deadlineLessContext) Done() <-chan struct{} {
-	ch := make(chan struct{})
-	close(ch)
-	return ch
+func (expiredContextWithoutDeadline) Deadline() (time.Time, bool) { return time.Time{}, false }
+func (expiredContextWithoutDeadline) Done() <-chan struct{} {
+	done := make(chan struct{})
+	close(done)
+	return done
 }
-func (deadlineLessContext) Err() error { return context.DeadlineExceeded }
-func (deadlineLessContext) Value(_ interface{}) interface{} {
+func (expiredContextWithoutDeadline) Err() error { return context.DeadlineExceeded }
+func (expiredContextWithoutDeadline) Value(_ interface{}) interface{} {
 	return nil
 }
 
 func TestTimeoutErrorForContext(t *testing.T) {
-	start := time.Unix(0, 0)
+	callStartedAt := time.Unix(0, 0)
 
-	ctxCanceled, cancel := context.WithCancel(context.Background())
+	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := timeoutErrorForContext(ctxCanceled, start); !errors.Is(err, context.Canceled) {
+	if err := timeoutErrorForContext(canceledCtx, callStartedAt); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context canceled, got %v", err)
 	}
 
-	base := time.Now()
-	ctxDeadline, cancelDeadline := context.WithDeadline(context.Background(), base.Add(-50*time.Millisecond))
+	now := time.Now()
+	expiredCtx, cancelDeadline := context.WithDeadline(context.Background(), now.Add(-50*time.Millisecond))
 	t.Cleanup(cancelDeadline)
-	timeoutErr := timeoutErrorForContext(ctxDeadline, base.Add(-100*time.Millisecond))
-	var te *TimeoutError
-	if !errors.As(timeoutErr, &te) {
+	timeoutErr := timeoutErrorForContext(expiredCtx, now.Add(-100*time.Millisecond))
+	var classifiedTimeout *TimeoutError
+	if !errors.As(timeoutErr, &classifiedTimeout) {
 		t.Fatalf("expected TimeoutError, got %T", timeoutErr)
 	}
-	if te.Kind != TimeoutKindContext {
-		t.Fatalf("unexpected TimeoutError.Kind: %s", te.Kind)
+	if classifiedTimeout.Kind != TimeoutKindContext {
+		t.Fatalf("unexpected TimeoutError.Kind: %s", classifiedTimeout.Kind)
 	}
-	if te.Timeout != 50*time.Millisecond {
-		t.Fatalf("unexpected timeout duration: %s", te.Timeout)
+	if classifiedTimeout.Timeout != 50*time.Millisecond {
+		t.Fatalf("unexpected timeout duration: %s", classifiedTimeout.Timeout)
 	}
 
-	timeoutErr = timeoutErrorForContext(deadlineLessContext{}, start)
-	if !errors.As(timeoutErr, &te) {
+	timeoutErr = timeoutErrorForContext(expiredContextWithoutDeadline{}, callStartedAt)
+	if !errors.As(timeoutErr, &classifiedTimeout) {
 		t.Fatalf("expected TimeoutError, got %T", timeoutErr)
 	}
-	if te.Kind != TimeoutKindContext || te.Timeout != 0 {
-		t.Fatalf("unexpected timeout error for deadline-less context: %+v", te)
+	if classifiedTimeout.Kind != TimeoutKindContext || classifiedTimeout.Timeout != 0 {
+		t.Fatalf("unexpected timeout error for deadline-less context: %+v", classifiedTimeout)
 	}
 }

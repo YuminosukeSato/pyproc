@@ -8,8 +8,8 @@ import (
 	"unsafe"
 )
 
-// getPeerCredentials retrieves the peer credentials using LOCAL_PEERCRED (macOS-specific)
-func getPeerCredentials(fd int) (*PeerCredentials, error) {
+// peerCredentialsFromFD retrieves the peer credentials using LOCAL_PEERCRED (macOS-specific)
+func peerCredentialsFromFD(socketFD int) (*PeerCredentials, error) {
 	// On macOS, we use LOCAL_PEERCRED instead of SO_PEERCRED
 	// The structure is different: struct xucred instead of struct ucred
 
@@ -25,16 +25,16 @@ func getPeerCredentials(fd int) (*PeerCredentials, error) {
 	const localPeerCred = 0x001 // from sys/un.h
 	const solLocal = 0          // from sys/socket.h
 
-	cred := &xucred{}
-	credLen := uint32(unsafe.Sizeof(*cred))
+	kernelCreds := &xucred{}
+	credentialSize := uint32(unsafe.Sizeof(*kernelCreds))
 
 	_, _, errno := syscall.Syscall6(
 		syscall.SYS_GETSOCKOPT,
-		uintptr(fd),
+		uintptr(socketFD),
 		uintptr(solLocal),
 		uintptr(localPeerCred),
-		uintptr(unsafe.Pointer(cred)),
-		uintptr(unsafe.Pointer(&credLen)),
+		uintptr(unsafe.Pointer(kernelCreds)),
+		uintptr(unsafe.Pointer(&credentialSize)),
 		0,
 	)
 
@@ -44,8 +44,8 @@ func getPeerCredentials(fd int) (*PeerCredentials, error) {
 
 	// Convert to platform-independent PeerCredentials
 	return &PeerCredentials{
-		UID: cred.uid,
-		GID: cred.groups[0], // Use first group as primary GID
-		PID: 0,              // PID not available on macOS
+		UID: kernelCreds.uid,
+		GID: kernelCreds.groups[0], // Use first group as primary GID
+		PID: 0,                     // PID not available on macOS
 	}, nil
 }

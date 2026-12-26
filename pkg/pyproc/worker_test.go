@@ -13,11 +13,11 @@ import (
 func TestWorker_Start(t *testing.T) {
 	requireUnixSocket(t)
 	// Create a test worker script
-	tmpDir := t.TempDir()
-	workerScript := filepath.Join(tmpDir, "test_worker.py")
-	socketPath := filepath.Join(tmpDir, "test.sock")
+	workerDir := t.TempDir()
+	scriptPath := filepath.Join(workerDir, "test_worker.py")
+	socketPath := filepath.Join(workerDir, "test.sock")
 
-	pythonScript := `
+	scriptSource := `
 import sys
 import os
 # Add the pyproc_worker module to path
@@ -33,23 +33,23 @@ def test_func(req):
 if __name__ == "__main__":
     run_worker("` + socketPath + `")
 `
-	if err := os.WriteFile(workerScript, []byte(pythonScript), 0644); err != nil {
+	if err := os.WriteFile(scriptPath, []byte(scriptSource), 0644); err != nil {
 		t.Fatalf("Failed to write worker script: %v", err)
 	}
 
 	// Get project root and set PYTHONPATH
 	projectRoot, _ := filepath.Abs("../..")
-	pythonPath := filepath.Join(projectRoot, "worker", "python")
+	workerModuleDir := filepath.Join(projectRoot, "worker", "python")
 
 	// Create worker configuration
-	cfg := WorkerConfig{
+	workerConfig := WorkerConfig{
 		ID:           "test-worker",
 		SocketPath:   socketPath,
 		PythonExec:   "python3",
-		WorkerScript: workerScript,
+		WorkerScript: scriptPath,
 		StartTimeout: 5 * time.Second,
 		Env: map[string]string{
-			"PYTHONPATH": pythonPath,
+			"PYTHONPATH": workerModuleDir,
 		},
 	}
 
@@ -57,7 +57,7 @@ if __name__ == "__main__":
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	worker := NewWorker(cfg, nil)
+	worker := NewWorker(workerConfig, nil)
 
 	if err := worker.Start(ctx); err != nil {
 		t.Fatalf("Failed to start worker: %v", err)
@@ -86,11 +86,11 @@ if __name__ == "__main__":
 func TestWorker_Stop(t *testing.T) {
 	requireUnixSocket(t)
 	// Similar setup as TestWorker_Start
-	tmpDir := t.TempDir()
-	workerScript := filepath.Join(tmpDir, "test_worker.py")
-	socketPath := filepath.Join(tmpDir, "test.sock")
+	workerDir := t.TempDir()
+	scriptPath := filepath.Join(workerDir, "test_worker.py")
+	socketPath := filepath.Join(workerDir, "test.sock")
 
-	pythonScript := `
+	scriptSource := `
 import sys
 import os
 project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -101,27 +101,27 @@ from pyproc_worker import expose, run_worker
 if __name__ == "__main__":
     run_worker("` + socketPath + `")
 `
-	if err := os.WriteFile(workerScript, []byte(pythonScript), 0644); err != nil {
+	if err := os.WriteFile(scriptPath, []byte(scriptSource), 0644); err != nil {
 		t.Fatalf("Failed to write worker script: %v", err)
 	}
 
 	// Get project root and set PYTHONPATH
 	projectRoot, _ := filepath.Abs("../..")
-	pythonPath := filepath.Join(projectRoot, "worker", "python")
+	workerModuleDir := filepath.Join(projectRoot, "worker", "python")
 
-	cfg := WorkerConfig{
+	workerConfig := WorkerConfig{
 		ID:           "test-worker",
 		SocketPath:   socketPath,
 		PythonExec:   "python3",
-		WorkerScript: workerScript,
+		WorkerScript: scriptPath,
 		StartTimeout: 5 * time.Second,
 		Env: map[string]string{
-			"PYTHONPATH": pythonPath,
+			"PYTHONPATH": workerModuleDir,
 		},
 	}
 
 	ctx := context.Background()
-	worker := NewWorker(cfg, nil)
+	worker := NewWorker(workerConfig, nil)
 
 	if err := worker.Start(ctx); err != nil {
 		t.Fatalf("Failed to start worker: %v", err)
@@ -146,11 +146,11 @@ if __name__ == "__main__":
 
 func TestWorker_Restart(t *testing.T) {
 	requireUnixSocket(t)
-	tmpDir := t.TempDir()
-	workerScript := filepath.Join(tmpDir, "test_worker.py")
-	socketPath := filepath.Join(tmpDir, "test.sock")
+	workerDir := t.TempDir()
+	scriptPath := filepath.Join(workerDir, "test_worker.py")
+	socketPath := filepath.Join(workerDir, "test.sock")
 
-	pythonScript := `
+	scriptSource := `
 import sys
 import os
 project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -161,27 +161,27 @@ from pyproc_worker import expose, run_worker
 if __name__ == "__main__":
     run_worker("` + socketPath + `")
 `
-	if err := os.WriteFile(workerScript, []byte(pythonScript), 0644); err != nil {
+	if err := os.WriteFile(scriptPath, []byte(scriptSource), 0644); err != nil {
 		t.Fatalf("Failed to write worker script: %v", err)
 	}
 
 	// Get project root and set PYTHONPATH
 	projectRoot, _ := filepath.Abs("../..")
-	pythonPath := filepath.Join(projectRoot, "worker", "python")
+	workerModuleDir := filepath.Join(projectRoot, "worker", "python")
 
-	cfg := WorkerConfig{
+	workerConfig := WorkerConfig{
 		ID:           "test-worker",
 		SocketPath:   socketPath,
 		PythonExec:   "python3",
-		WorkerScript: workerScript,
+		WorkerScript: scriptPath,
 		StartTimeout: 5 * time.Second,
 		Env: map[string]string{
-			"PYTHONPATH": pythonPath,
+			"PYTHONPATH": workerModuleDir,
 		},
 	}
 
 	ctx := context.Background()
-	worker := NewWorker(cfg, nil)
+	worker := NewWorker(workerConfig, nil)
 
 	// Start worker
 	if err := worker.Start(ctx); err != nil {
@@ -219,12 +219,12 @@ if __name__ == "__main__":
 
 func TestWorker_StartTimeout(t *testing.T) {
 	requireUnixSocket(t)
-	tmpDir := t.TempDir()
-	workerScript := filepath.Join(tmpDir, "slow_worker.py")
-	socketPath := filepath.Join(tmpDir, "test.sock")
+	workerDir := t.TempDir()
+	scriptPath := filepath.Join(workerDir, "slow_worker.py")
+	socketPath := filepath.Join(workerDir, "test.sock")
 
 	// Create a worker that sleeps before binding to socket
-	pythonScript := `
+	scriptSource := `
 import time
 import sys
 import os
@@ -238,27 +238,27 @@ sys.path.insert(0, os.path.join(project_root, 'worker', 'python'))
 from pyproc_worker import run_worker
 run_worker("` + socketPath + `")
 `
-	if err := os.WriteFile(workerScript, []byte(pythonScript), 0644); err != nil {
+	if err := os.WriteFile(scriptPath, []byte(scriptSource), 0644); err != nil {
 		t.Fatalf("Failed to write worker script: %v", err)
 	}
 
 	// Get project root and set PYTHONPATH
 	projectRoot, _ := filepath.Abs("../..")
-	pythonPath := filepath.Join(projectRoot, "worker", "python")
+	workerModuleDir := filepath.Join(projectRoot, "worker", "python")
 
-	cfg := WorkerConfig{
+	workerConfig := WorkerConfig{
 		ID:           "slow-worker",
 		SocketPath:   socketPath,
 		PythonExec:   "python3",
-		WorkerScript: workerScript,
+		WorkerScript: scriptPath,
 		StartTimeout: 1 * time.Second, // Short timeout
 		Env: map[string]string{
-			"PYTHONPATH": pythonPath,
+			"PYTHONPATH": workerModuleDir,
 		},
 	}
 
 	ctx := context.Background()
-	worker := NewWorker(cfg, nil)
+	worker := NewWorker(workerConfig, nil)
 
 	// Start should timeout
 	err := worker.Start(ctx)
@@ -268,14 +268,14 @@ run_worker("` + socketPath + `")
 	}
 
 	// Verify error message contains timeout
-	if err.Error() != fmt.Sprintf("worker start timeout after %v", cfg.StartTimeout) {
+	if err.Error() != fmt.Sprintf("worker start timeout after %v", workerConfig.StartTimeout) {
 		t.Errorf("Unexpected error: %v", err)
 	}
 }
 
 func TestWorker_InvalidScript(t *testing.T) {
 	requireUnixSocket(t)
-	cfg := WorkerConfig{
+	workerConfig := WorkerConfig{
 		ID:           "invalid-worker",
 		SocketPath:   "/tmp/test.sock",
 		PythonExec:   "python3",
@@ -284,7 +284,7 @@ func TestWorker_InvalidScript(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	worker := NewWorker(cfg, nil)
+	worker := NewWorker(workerConfig, nil)
 
 	// Start should fail
 	err := worker.Start(ctx)
@@ -300,25 +300,25 @@ func TestWorker_InvalidScript(t *testing.T) {
 }
 
 func TestWorker_GetState(t *testing.T) {
-	cfg := WorkerConfig{ID: "state-test", SocketPath: "/tmp/state.sock"}
-	w := NewWorker(cfg, nil)
-	if w.GetState() != WorkerStateStopped {
-		t.Errorf("expected initial state Stopped, got %v", w.GetState())
+	workerConfig := WorkerConfig{ID: "state-test", SocketPath: "/tmp/state.sock"}
+	worker := NewWorker(workerConfig, nil)
+	if worker.GetState() != WorkerStateStopped {
+		t.Errorf("expected initial state Stopped, got %v", worker.GetState())
 	}
 }
 
 func TestWorker_GetID(t *testing.T) {
-	cfg := WorkerConfig{ID: "my-worker-id", SocketPath: "/tmp/id.sock"}
-	w := NewWorker(cfg, nil)
-	if w.GetID() != "my-worker-id" {
-		t.Errorf("expected ID 'my-worker-id', got '%s'", w.GetID())
+	workerConfig := WorkerConfig{ID: "my-worker-id", SocketPath: "/tmp/id.sock"}
+	worker := NewWorker(workerConfig, nil)
+	if worker.GetID() != "my-worker-id" {
+		t.Errorf("expected ID 'my-worker-id', got '%s'", worker.GetID())
 	}
 }
 
 func TestWorker_GetSocketPath(t *testing.T) {
-	cfg := WorkerConfig{ID: "sock-test", SocketPath: "/tmp/custom.sock"}
-	w := NewWorker(cfg, nil)
-	if w.GetSocketPath() != "/tmp/custom.sock" {
-		t.Errorf("expected socket '/tmp/custom.sock', got '%s'", w.GetSocketPath())
+	workerConfig := WorkerConfig{ID: "sock-test", SocketPath: "/tmp/custom.sock"}
+	worker := NewWorker(workerConfig, nil)
+	if worker.GetSocketPath() != "/tmp/custom.sock" {
+		t.Errorf("expected socket '/tmp/custom.sock', got '%s'", worker.GetSocketPath())
 	}
 }

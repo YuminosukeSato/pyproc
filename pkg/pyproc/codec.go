@@ -32,8 +32,8 @@ const (
 // GetJSONCodecType returns the JSON codec implementation being used
 // Can be overridden with PYPROC_JSON_CODEC environment variable
 func GetJSONCodecType() string {
-	if codecType := os.Getenv("PYPROC_JSON_CODEC"); codecType != "" {
-		return codecType
+	if codecOverride := os.Getenv("PYPROC_JSON_CODEC"); codecOverride != "" {
+		return codecOverride
 	}
 	// Return the compile-time selected codec
 	return (&JSONCodec{}).Name()

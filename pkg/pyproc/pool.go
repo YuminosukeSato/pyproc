@@ -46,25 +46,25 @@ type workerHandle interface {
 
 // Pool manages multiple Python workers with load balancing
 type Pool struct {
-	opts          PoolOptions
-	logger        *Logger
-	workers       []*poolWorker
-	nextIdx       atomic.Uint64
-	shutdown      atomic.Bool
-	started       atomic.Bool
-	activeCallsWG sync.WaitGroup
-	callsMu       sync.Mutex
-	wg            sync.WaitGroup
+	opts            PoolOptions
+	logger          *Logger
+	workers         []*poolWorker
+	nextWorkerIndex atomic.Uint64
+	shutdown        atomic.Bool
+	started         atomic.Bool
+	activeCallsWG   sync.WaitGroup
+	callAdmissionMu sync.Mutex
+	healthMonitorWG sync.WaitGroup
 
 	// Backpressure control
-	semaphore       chan struct{}
-	workerAvailable chan struct{}
-	shutdownCh      chan struct{}
+	poolSlots       chan struct{}
+	workerSlotFreed chan struct{}
+	shutdownStarted chan struct{}
 
 	// Health monitoring
-	healthMu     sync.RWMutex
-	healthStatus HealthStatus
-	healthCancel context.CancelFunc
+	healthMu          sync.RWMutex
+	healthStatus      HealthStatus
+	stopHealthMonitor context.CancelFunc
 
 	// Request tracking for cancellation
 	activeRequests   map[uint64]*activeRequest
@@ -76,20 +76,20 @@ type Pool struct {
 
 // activeRequest tracks an in-flight request for cancellation support
 type activeRequest struct {
-	id         uint64
-	workerIdx  int
-	conn       net.Conn
-	cancelOnce sync.Once
-	done       chan struct{}
+	id          uint64
+	workerIndex int
+	conn        net.Conn
+	finishOnce  sync.Once
+	callDone    chan struct{}
 }
 
-// finish marks the request as completed and reports whether it won against
+// claimCompletion marks the request as completed and reports whether it won against
 // cancellation. When it returns false the connection has been closed and must
 // not be reused.
-func (r *activeRequest) finish() bool {
-	won := false
-	r.cancelOnce.Do(func() { won = true })
-	return won
+func (r *activeRequest) claimCompletion() bool {
+	completedBeforeCancel := false
+	r.finishOnce.Do(func() { completedBeforeCancel = true })
+	return completedBeforeCancel
 }
 
 // cancelWriteTimeout bounds the best-effort cancellation message.
@@ -97,11 +97,11 @@ const cancelWriteTimeout = 100 * time.Millisecond
 
 // poolWorker wraps a Worker with connection pooling
 type poolWorker struct {
-	worker       workerHandle
-	connPool     chan net.Conn
-	inflightGate chan struct{}
-	requestID    atomic.Uint64
-	healthy      atomic.Bool
+	handle          workerHandle
+	idleConns       chan net.Conn
+	callSlots       chan struct{}
+	requestSequence atomic.Uint64
+	healthy         atomic.Bool
 }
 
 // HealthStatus represents the health of the pool
@@ -140,26 +140,26 @@ func NewPool(opts PoolOptions, logger *Logger) (*Pool, error) {
 		opts:            opts,
 		logger:          logger,
 		workers:         make([]*poolWorker, opts.Config.Workers),
-		semaphore:       make(chan struct{}, opts.Config.MaxInFlight),
-		workerAvailable: make(chan struct{}, opts.Config.Workers*opts.Config.MaxInFlightPerWorker),
-		shutdownCh:      make(chan struct{}),
+		poolSlots:       make(chan struct{}, opts.Config.MaxInFlight),
+		workerSlotFreed: make(chan struct{}, opts.Config.Workers*opts.Config.MaxInFlightPerWorker),
+		shutdownStarted: make(chan struct{}),
 		activeRequests:  make(map[uint64]*activeRequest),
 	}
 
 	// Create workers
-	for i := 0; i < opts.Config.Workers; i++ {
-		workerCfg := opts.WorkerConfig
-		workerCfg.ID = fmt.Sprintf("worker-%d", i)
-		workerCfg.SocketPath = fmt.Sprintf("%s-%d", opts.WorkerConfig.SocketPath, i)
-		if workerCfg.StartTimeout == 0 {
-			workerCfg.StartTimeout = 5 * time.Second
+	for workerIndex := 0; workerIndex < opts.Config.Workers; workerIndex++ {
+		workerConfig := opts.WorkerConfig
+		workerConfig.ID = fmt.Sprintf("worker-%d", workerIndex)
+		workerConfig.SocketPath = fmt.Sprintf("%s-%d", opts.WorkerConfig.SocketPath, workerIndex)
+		if workerConfig.StartTimeout == 0 {
+			workerConfig.StartTimeout = 5 * time.Second
 		}
 
-		worker := NewWorker(workerCfg, logger)
-		pool.workers[i] = &poolWorker{
-			worker:       worker,
-			connPool:     make(chan net.Conn, opts.Config.MaxInFlightPerWorker),
-			inflightGate: make(chan struct{}, opts.Config.MaxInFlightPerWorker),
+		managedWorker := NewWorker(workerConfig, logger)
+		pool.workers[workerIndex] = &poolWorker{
+			handle:    managedWorker,
+			idleConns: make(chan net.Conn, opts.Config.MaxInFlightPerWorker),
+			callSlots: make(chan struct{}, opts.Config.MaxInFlightPerWorker),
 		}
 	}
 
@@ -193,23 +193,23 @@ func newExternalPool(opts PoolOptions, logger *Logger) (*Pool, error) {
 		opts:            opts,
 		logger:          logger,
 		workers:         make([]*poolWorker, numWorkers),
-		semaphore:       make(chan struct{}, opts.Config.MaxInFlight),
-		workerAvailable: make(chan struct{}, numWorkers*opts.Config.MaxInFlightPerWorker),
-		shutdownCh:      make(chan struct{}),
+		poolSlots:       make(chan struct{}, opts.Config.MaxInFlight),
+		workerSlotFreed: make(chan struct{}, numWorkers*opts.Config.MaxInFlightPerWorker),
+		shutdownStarted: make(chan struct{}),
 		activeRequests:  make(map[uint64]*activeRequest),
 	}
 
-	for i, sockPath := range opts.ExternalSocketPaths {
-		worker := NewExternalWorkerWithOptions(ExternalWorkerOptions{
-			SocketPath:     sockPath,
+	for workerIndex, socketPath := range opts.ExternalSocketPaths {
+		externalWorker := NewExternalWorkerWithOptions(ExternalWorkerOptions{
+			SocketPath:     socketPath,
 			ConnectTimeout: opts.WorkerConfig.StartTimeout,
 			MaxRetries:     opts.ExternalMaxRetries,
 			RetryInterval:  opts.ExternalRetryInterval,
 		})
-		pool.workers[i] = &poolWorker{
-			worker:       worker,
-			connPool:     make(chan net.Conn, opts.Config.MaxInFlightPerWorker),
-			inflightGate: make(chan struct{}, opts.Config.MaxInFlightPerWorker),
+		pool.workers[workerIndex] = &poolWorker{
+			handle:    externalWorker,
+			idleConns: make(chan net.Conn, opts.Config.MaxInFlightPerWorker),
+			callSlots: make(chan struct{}, opts.Config.MaxInFlightPerWorker),
 		}
 	}
 
@@ -229,34 +229,33 @@ func (p *Pool) Start(ctx context.Context) error {
 	p.logger.Info("starting worker pool", "workers", p.opts.Config.Workers)
 
 	// Start all workers
-	for i, pw := range p.workers {
-		if err := pw.worker.Start(ctx); err != nil {
+	for workerIndex, worker := range p.workers {
+		if err := worker.handle.Start(ctx); err != nil {
 			// Stop already started workers
-			for j := 0; j < i; j++ {
-				_ = p.workers[j].worker.Stop()
+			for startedIndex := 0; startedIndex < workerIndex; startedIndex++ {
+				_ = p.workers[startedIndex].handle.Stop()
 			}
-			return fmt.Errorf("failed to start worker %d: %w", i, err)
+			return fmt.Errorf("failed to start worker %d: %w", workerIndex, err)
 		}
-		// Don't mark as healthy until first health check succeeds
-		// pw.healthy.Store(true) - removed, will be set by health check
+		// The first health check marks workers healthy.
 	}
 
 	// Pre-populate connection pools (synchronous to avoid race conditions)
 	// We do minimal pre-population to reduce startup latency while avoiding complexity
-	for _, pw := range p.workers {
+	for _, worker := range p.workers {
 		// Pre-populate just one connection per worker for faster first call
-		conn, err := p.connectWorker(pw.worker)
+		initialConn, err := p.connectWorker(worker.handle)
 		if err != nil {
 			p.logger.Debug("failed to pre-populate connection", "error", err)
 			continue
 		}
 
 		select {
-		case pw.connPool <- conn:
+		case worker.idleConns <- initialConn:
 		default:
 			// Pool is full (shouldn't happen with MaxInFlightPerWorker=1), close connection
-			if err := conn.Close(); err != nil {
-				p.logger.Error("failed to close connection", "error", err)
+			if closeErr := initialConn.Close(); closeErr != nil {
+				p.logger.Error("failed to close connection", "error", closeErr)
 			}
 		}
 	}
@@ -265,9 +264,9 @@ func (p *Pool) Start(ctx context.Context) error {
 	time.Sleep(100 * time.Millisecond)
 
 	// Start health monitoring
-	healthCtx, cancel := context.WithCancel(context.Background())
-	p.healthCancel = cancel
-	p.wg.Add(1)
+	healthCtx, stopMonitor := context.WithCancel(context.Background())
+	p.stopHealthMonitor = stopMonitor
+	p.healthMonitorWG.Add(1)
 	go p.healthMonitor(healthCtx)
 
 	// Initial health check
@@ -295,9 +294,9 @@ func (p *Pool) Call(ctx context.Context, method string, input interface{}, outpu
 		}()
 	}
 
-	p.callsMu.Lock()
+	p.callAdmissionMu.Lock()
 	if p.shutdown.Load() {
-		p.callsMu.Unlock()
+		p.callAdmissionMu.Unlock()
 		err := errors.New("pool is shut down")
 		if span != nil {
 			span.RecordError(err)
@@ -306,13 +305,13 @@ func (p *Pool) Call(ctx context.Context, method string, input interface{}, outpu
 		return err
 	}
 	p.activeCallsWG.Add(1)
-	p.callsMu.Unlock()
+	p.callAdmissionMu.Unlock()
 	defer p.activeCallsWG.Done()
 
-	// Acquire semaphore for backpressure
+	// Reserve a pool-wide call slot.
 	select {
-	case p.semaphore <- struct{}{}:
-		defer func() { <-p.semaphore }()
+	case p.poolSlots <- struct{}{}:
+		defer func() { <-p.poolSlots }()
 	case <-ctx.Done():
 		err := ctx.Err()
 		if span != nil {
@@ -320,7 +319,7 @@ func (p *Pool) Call(ctx context.Context, method string, input interface{}, outpu
 			span.SetStatus(codes.Error, err.Error())
 		}
 		return err
-	case <-p.shutdownCh:
+	case <-p.shutdownStarted:
 		err := errors.New("pool is shut down")
 		if span != nil {
 			span.RecordError(err)
@@ -329,7 +328,7 @@ func (p *Pool) Call(ctx context.Context, method string, input interface{}, outpu
 		return err
 	}
 
-	pw, workerIdx, err := p.acquireWorker(ctx)
+	selectedWorker, workerIndex, err := p.acquireWorker(ctx)
 	if err != nil {
 		if span != nil {
 			span.RecordError(err)
@@ -338,20 +337,20 @@ func (p *Pool) Call(ctx context.Context, method string, input interface{}, outpu
 		return err
 	}
 	defer func() {
-		<-pw.inflightGate
-		p.signalWorkerAvailable()
+		<-selectedWorker.callSlots
+		p.signalWorkerSlotFreed()
 	}()
 
 	// Add worker ID to span attributes
 	if span != nil {
-		span.SetAttributes(attribute.Int("pyproc.worker_id", workerIdx))
+		span.SetAttributes(attribute.Int("pyproc.worker_id", workerIndex))
 	}
 
 	// Get connection from pool
 	var conn net.Conn
 	select {
-	case pooledConn, ok := <-pw.connPool:
-		if !ok {
+	case idleConn, poolOpen := <-selectedWorker.idleConns:
+		if !poolOpen {
 			err := errors.New("connection pool closed")
 			if span != nil {
 				span.RecordError(err)
@@ -359,65 +358,65 @@ func (p *Pool) Call(ctx context.Context, method string, input interface{}, outpu
 			}
 			return err
 		}
-		conn = pooledConn
+		conn = idleConn
 	default:
 		// Create new connection if pool is empty
-		var err error
-		conn, err = p.connectWorker(pw.worker)
-		if err != nil {
+		var connectErr error
+		conn, connectErr = p.connectWorker(selectedWorker.handle)
+		if connectErr != nil {
 			if span != nil {
-				span.RecordError(err)
+				span.RecordError(connectErr)
 				span.SetStatus(codes.Error, "failed to connect")
 			}
-			return fmt.Errorf("failed to connect: %w", err)
+			return fmt.Errorf("failed to connect: %w", connectErr)
 		}
 	}
 
 	// Generate request ID
-	reqID := pw.requestID.Add(1)
+	requestID := selectedWorker.requestSequence.Add(1)
 
 	// Track active request for cancellation
-	activeReq := &activeRequest{
-		id:        reqID,
-		workerIdx: workerIdx,
-		conn:      conn,
-		done:      make(chan struct{}),
+	trackedRequest := &activeRequest{
+		id:          requestID,
+		workerIndex: workerIndex,
+		conn:        conn,
+		callDone:    make(chan struct{}),
 	}
 	p.activeRequestsMu.Lock()
-	p.activeRequests[reqID] = activeReq
+	p.activeRequests[requestID] = trackedRequest
 	p.activeRequestsMu.Unlock()
 
 	// Monitor context for cancellation
-	go p.monitorCancellation(ctx, activeReq)
+	go p.monitorCancellation(ctx, trackedRequest)
 
-	// Flag to track if connection was closed due to cancellation
-	connClosed := false
+	// Skip cleanup if the caller closed the connection or cancellation took ownership.
+	skipConnCleanup := false
 
 	// Clean up active request and return connection on exit
 	defer func() {
 		// A cancellation that already started owns the connection
-		if !activeReq.finish() {
-			connClosed = true
+		if !trackedRequest.claimCompletion() {
+			skipConnCleanup = true
 		}
-		close(activeReq.done)
+		close(trackedRequest.callDone)
 		p.activeRequestsMu.Lock()
-		delete(p.activeRequests, reqID)
+		delete(p.activeRequests, requestID)
 		p.activeRequestsMu.Unlock()
 
-		// Return connection to pool only if not closed
-		if !connClosed && !p.shutdown.Load() {
+		// Return reusable connections to the pool unless shutdown has started.
+		if !skipConnCleanup && !p.shutdown.Load() {
 			select {
-			case pw.connPool <- conn:
+			case selectedWorker.idleConns <- conn:
 			default:
 				_ = conn.Close()
 			}
-		} else if !connClosed {
+		} else if !skipConnCleanup {
 			_ = conn.Close()
 		}
 	}()
 
 	// Send request
-	req, err := protocol.NewRequest(reqID, method, input)
+	request, err := protocol.NewRequest(requestID, method, input)
 	if err != nil {
 		if span != nil {
 			span.RecordError(err)
@@ -428,16 +427,16 @@ func (p *Pool) Call(ctx context.Context, method string, input interface{}, outpu
 
 	// Inject trace context into request headers if tracing is enabled
 	if span != nil {
-		if req.Headers == nil {
-			req.Headers = make(map[string]string)
+		if request.Headers == nil {
+			request.Headers = make(map[string]string)
 		}
-		telemetry.InjectTraceContext(ctx, req.Headers)
+		telemetry.InjectTraceContext(ctx, request.Headers)
 	}
 
 	// For now, send in legacy format for backward compatibility
 	// TODO: Switch to wrapped format once Python side is fully tested
 	framer := framing.NewFramer(conn)
-	reqData, err := req.Marshal()
+	encodedRequest, err := request.Marshal()
 	if err != nil {
 		if span != nil {
 			span.RecordError(err)
@@ -446,34 +445,34 @@ func (p *Pool) Call(ctx context.Context, method string, input interface{}, outpu
 		return err
 	}
 
-	if err := framer.WriteMessage(reqData); err != nil {
-		connClosed = true
+	if writeErr := framer.WriteMessage(encodedRequest); writeErr != nil {
+		skipConnCleanup = true
 		_ = conn.Close() // Connection is bad, don't return to pool
 		if ctx.Err() != nil {
-			err = ctx.Err()
+			writeErr = ctx.Err()
 		}
 		if span != nil {
-			span.RecordError(err)
+			span.RecordError(writeErr)
 			span.SetStatus(codes.Error, "failed to send request")
 		}
-		return err
+		return writeErr
 	}
 
 	// Read response
-	respData, err := framer.ReadMessage()
+	encodedResponse, err := framer.ReadMessage()
 	if err != nil {
 		// Check if error is due to cancellation
 		select {
 		case <-ctx.Done():
-			connClosed = true
-			err := ctx.Err()
+			skipConnCleanup = true
+			ctxErr := ctx.Err()
 			if span != nil {
-				span.RecordError(err)
-				span.SetStatus(codes.Error, err.Error())
+				span.RecordError(ctxErr)
+				span.SetStatus(codes.Error, ctxErr.Error())
 			}
-			return err
+			return ctxErr
 		default:
-			connClosed = true
+			skipConnCleanup = true
 			_ = conn.Close() // Connection is bad, don't return to pool
 			if span != nil {
 				span.RecordError(err)
@@ -485,37 +484,37 @@ func (p *Pool) Call(ctx context.Context, method string, input interface{}, outpu
 
 	// For now, handle legacy format
 	// TODO: Switch to wrapped format once Python side is fully tested
-	var resp protocol.Response
-	if err := resp.Unmarshal(respData); err != nil {
-		err := fmt.Errorf("failed to unmarshal response: %w", err)
+	var response protocol.Response
+	if err := response.Unmarshal(encodedResponse); err != nil {
+		responseErr := fmt.Errorf("failed to unmarshal response: %w", err)
 		if span != nil {
-			span.RecordError(err)
+			span.RecordError(responseErr)
 			span.SetStatus(codes.Error, "unmarshal failed")
 		}
-		return err
+		return responseErr
 	}
 
-	if !resp.OK {
-		err := resp.Error()
+	if !response.OK {
+		workerErr := response.Error()
 		if span != nil {
-			span.RecordError(err)
+			span.RecordError(workerErr)
 			span.SetStatus(codes.Error, "python worker error")
 		}
-		return err
+		return workerErr
 	}
 
 	// Handle special methods for testing
 	if method == "echo_worker_id" {
 		// Add worker ID to response
-		var result map[string]interface{}
-		if err := json.Unmarshal(resp.Body, &result); err == nil {
-			result["worker_id"] = float64(workerIdx)
-			modifiedBody, _ := json.Marshal(result)
-			resp.Body = modifiedBody
+		var echoResult map[string]interface{}
+		if err := json.Unmarshal(response.Body, &echoResult); err == nil {
+			echoResult["worker_id"] = float64(workerIndex)
+			bodyWithWorkerID, _ := json.Marshal(echoResult)
+			response.Body = bodyWithWorkerID
 		}
 	}
 
-	err = resp.UnmarshalBody(output)
+	err = response.UnmarshalBody(output)
 	if err != nil {
 		if span != nil {
 			span.RecordError(err)
@@ -536,52 +535,52 @@ func (p *Pool) Shutdown(_ context.Context) error {
 	if !p.shutdown.CompareAndSwap(false, true) {
 		return nil // Already shutting down
 	}
-	close(p.shutdownCh)
+	close(p.shutdownStarted)
 
 	p.logger.Info("shutting down worker pool")
 
 	// Cancel health monitoring
-	if p.healthCancel != nil {
-		p.healthCancel()
+	if p.stopHealthMonitor != nil {
+		p.stopHealthMonitor()
 	}
 
 	// Wait for in-flight calls to complete before closing pools.
 	// The lock ensures all in-progress Call() goroutines have finished
 	// their activeCallsWG.Add(1) before we start waiting.
-	p.callsMu.Lock()
+	p.callAdmissionMu.Lock()
 	p.activeCallsWG.Wait()
-	p.callsMu.Unlock()
+	p.callAdmissionMu.Unlock()
 
 	// Close all connection pools
-	for _, pw := range p.workers {
-		close(pw.connPool)
-		for conn := range pw.connPool {
+	for _, worker := range p.workers {
+		close(worker.idleConns)
+		for conn := range worker.idleConns {
 			_ = conn.Close()
 		}
 	}
 
 	// Stop all workers
-	var errs []error
-	for i, pw := range p.workers {
-		if err := pw.worker.Stop(); err != nil {
-			errs = append(errs, fmt.Errorf("worker %d: %w", i, err))
+	var workerStopErrors []error
+	for workerIndex, worker := range p.workers {
+		if err := worker.handle.Stop(); err != nil {
+			workerStopErrors = append(workerStopErrors, fmt.Errorf("worker %d: %w", workerIndex, err))
 		}
 	}
 
-	// Wait for goroutines
-	p.wg.Wait()
+	// Wait for the health monitor to exit.
+	p.healthMonitorWG.Wait()
 
-	if len(errs) > 0 {
-		return fmt.Errorf("shutdown errors: %v", errs)
+	if len(workerStopErrors) > 0 {
+		return fmt.Errorf("shutdown errors: %v", workerStopErrors)
 	}
 
 	p.logger.Info("worker pool shut down successfully")
 	return nil
 }
 
-func (p *Pool) signalWorkerAvailable() {
+func (p *Pool) signalWorkerSlotFreed() {
 	select {
-	case p.workerAvailable <- struct{}{}:
+	case p.workerSlotFreed <- struct{}{}:
 	default:
 	}
 }
@@ -593,33 +592,33 @@ func (p *Pool) acquireWorker(ctx context.Context) (*poolWorker, int, error) {
 	}
 
 	for {
-		startIdx := int(p.nextIdx.Add(1) - 1)
-		healthyFound := false
+		startIndex := int(p.nextWorkerIndex.Add(1) - 1)
+		hasHealthyWorker := false
 
-		for i := 0; i < len(workers); i++ {
-			idx := (startIdx + i) % len(workers)
-			pw := workers[idx]
-			if !pw.healthy.Load() {
+		for offset := 0; offset < len(workers); offset++ {
+			workerIndex := (startIndex + offset) % len(workers)
+			candidate := workers[workerIndex]
+			if !candidate.healthy.Load() {
 				continue
 			}
-			healthyFound = true
+			hasHealthyWorker = true
 			select {
-			case pw.inflightGate <- struct{}{}:
-				return pw, idx, nil
+			case candidate.callSlots <- struct{}{}:
+				return candidate, workerIndex, nil
 			default:
 			}
 		}
 
-		if !healthyFound {
+		if !hasHealthyWorker {
 			return nil, -1, errors.New("no healthy workers available")
 		}
 
 		select {
 		case <-ctx.Done():
 			return nil, -1, ctx.Err()
-		case <-p.shutdownCh:
+		case <-p.shutdownStarted:
 			return nil, -1, errors.New("pool is shut down")
-		case <-p.workerAvailable:
+		case <-p.workerSlotFreed:
 		}
 	}
 }
@@ -643,8 +642,8 @@ func (w *Worker) IsHealthy(_ context.Context) bool {
 	return w.IsRunning()
 }
 
-// connect establishes a connection to a worker
-func (p *Pool) connect(socketPath string) (net.Conn, error) {
+// dialSocket establishes a connection to a worker
+func (p *Pool) dialSocket(socketPath string) (net.Conn, error) {
 	conn, err := net.Dial("unix", socketPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to %s: %w", socketPath, err)
@@ -655,12 +654,12 @@ func (p *Pool) connect(socketPath string) (net.Conn, error) {
 // connectWorker connects to a worker of this pool. Workers spawned by the pool
 // are verified on every new connection, not only at startup.
 func (p *Pool) connectWorker(worker workerHandle) (net.Conn, error) {
-	conn, err := p.connect(worker.GetSocketPath())
+	conn, err := p.dialSocket(worker.GetSocketPath())
 	if err != nil {
 		return nil, err
 	}
-	if managed, ok := worker.(*Worker); ok {
-		if err := managed.verifyPeer(conn); err != nil {
+	if managedWorker, ok := worker.(*Worker); ok {
+		if err := managedWorker.verifyPeer(conn); err != nil {
 			_ = conn.Close()
 			return nil, err
 		}
@@ -670,16 +669,16 @@ func (p *Pool) connectWorker(worker workerHandle) (net.Conn, error) {
 
 // healthMonitor periodically checks worker health
 func (p *Pool) healthMonitor(ctx context.Context) {
-	defer p.wg.Done()
+	defer p.healthMonitorWG.Done()
 
-	ticker := time.NewTicker(p.opts.Config.HealthInterval)
-	defer ticker.Stop()
+	healthTicker := time.NewTicker(p.opts.Config.HealthInterval)
+	defer healthTicker.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-healthTicker.C:
 			p.updateHealthStatus()
 		}
 	}
@@ -687,69 +686,69 @@ func (p *Pool) healthMonitor(ctx context.Context) {
 
 // updateHealthStatus updates the health status of all workers
 func (p *Pool) updateHealthStatus() {
-	healthy := 0
+	healthyCount := 0
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	for _, pw := range p.workers {
-		if pw.worker.IsHealthy(ctx) {
-			pw.healthy.Store(true)
-			healthy++
+	for _, worker := range p.workers {
+		if worker.handle.IsHealthy(ctx) {
+			worker.healthy.Store(true)
+			healthyCount++
 		} else {
-			pw.healthy.Store(false)
+			worker.healthy.Store(false)
 		}
 	}
 
 	p.healthMu.Lock()
 	p.healthStatus = HealthStatus{
 		TotalWorkers:   len(p.workers),
-		HealthyWorkers: healthy,
+		HealthyWorkers: healthyCount,
 		LastCheck:      time.Now(),
 	}
 	p.healthMu.Unlock()
 
-	if healthy < len(p.workers) {
+	if healthyCount < len(p.workers) {
 		p.logger.Warn("some workers are unhealthy",
-			"healthy", healthy, "total", len(p.workers))
+			"healthy", healthyCount, "total", len(p.workers))
 	}
 }
 
 // monitorCancellation monitors the context and sends cancellation if needed
-func (p *Pool) monitorCancellation(ctx context.Context, req *activeRequest) {
+func (p *Pool) monitorCancellation(ctx context.Context, trackedRequest *activeRequest) {
 	select {
 	case <-ctx.Done():
 		// Context was cancelled, send cancellation message and close connection
-		req.cancelOnce.Do(func() {
-			p.logger.Debug("context cancelled, sending cancellation", "request_id", req.id)
+		trackedRequest.finishOnce.Do(func() {
+			p.logger.Debug("context cancelled, sending cancellation", "request_id", trackedRequest.id)
 			// Try to send cancellation message first
-			p.sendCancellation(req)
+			p.sendCancellation(trackedRequest)
 			// Then close the connection to ensure cancellation
-			if req.conn != nil {
-				_ = req.conn.Close()
+			if trackedRequest.conn != nil {
+				_ = trackedRequest.conn.Close()
 			}
 		})
-	case <-req.done:
+	case <-trackedRequest.callDone:
 		// Request completed normally
 		return
 	}
 }
 
 // sendCancellation sends a cancellation message to the Python worker
-func (p *Pool) sendCancellation(req *activeRequest) {
-	p.logger.Debug("sending cancellation", "request_id", req.id)
+func (p *Pool) sendCancellation(trackedRequest *activeRequest) {
+	p.logger.Debug("sending cancellation", "request_id", trackedRequest.id)
 
 	// Create cancellation request
-	cancelReq := protocol.NewCancellationRequest(req.id, "context cancelled")
+	cancelRequest := protocol.NewCancellationRequest(trackedRequest.id, "context cancelled")
 
 	// Wrap in message envelope
-	msgEnvelope, err := protocol.WrapMessage(protocol.MessageTypeCancellation, cancelReq)
+	cancelEnvelope, err := protocol.WrapMessage(protocol.MessageTypeCancellation, cancelRequest)
 	if err != nil {
 		p.logger.Error("failed to create cancellation message", "error", err)
 		return
 	}
 
 	// Marshal to JSON
-	data, err := json.Marshal(msgEnvelope)
+	encodedCancellation, err := json.Marshal(cancelEnvelope)
 	if err != nil {
 		p.logger.Error("failed to marshal cancellation message", "error", err)
 		return
@@ -758,9 +757,9 @@ func (p *Pool) sendCancellation(req *activeRequest) {
 	// Send cancellation message using the same connection
 	// This is best-effort, if it fails we still close the connection
 	// The deadline also unblocks a request write stuck on a worker that stopped reading
-	_ = req.conn.SetWriteDeadline(time.Now().Add(cancelWriteTimeout))
-	framer := framing.NewFramer(req.conn)
-	if err := framer.WriteMessage(data); err != nil {
+	_ = trackedRequest.conn.SetWriteDeadline(time.Now().Add(cancelWriteTimeout))
+	framer := framing.NewFramer(trackedRequest.conn)
+	if err := framer.WriteMessage(encodedCancellation); err != nil {
 		p.logger.Debug("failed to send cancellation message, will rely on connection close", "error", err)
 	}
 }
