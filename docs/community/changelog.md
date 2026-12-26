@@ -16,6 +16,10 @@ See [GitHub Releases](https://github.com/YuminosukeSato/pyproc/releases) for the
 
 ## Version History
 
+### v0.10.0 milestone
+
+Try the [inference pilot](../guides/inference.md) with synthetic tickets and product recommendations. The pilot measures correctness and latency under load. Dedicated host trials remain open.
+
 ### v0.9.0 milestone
 
 Review the public Go API snapshot, cross-language contracts and corrected latency measurements. The reference worker remains 0.2.0. Check [GitHub Releases](https://github.com/YuminosukeSato/pyproc/releases) for tag availability.
