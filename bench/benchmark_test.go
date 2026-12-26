@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -170,7 +171,18 @@ func calculatePercentile(latencies []time.Duration, percentile float64) time.Dur
 
 func benchmarkPool(b *testing.B, workers, maxInFlight int) *pyproc.Pool {
 	b.Helper()
-	pool := startPool(b, workers, maxInFlight, filepath.Join(b.TempDir(), "pool"))
+	// Keep the full path below Darwin's 104-byte sockaddr_un limit even
+	// when TMPDIR and the test name are long. MkdirTemp creates a private directory.
+	dir, err := os.MkdirTemp("/tmp", "pp-")
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			b.Errorf("remove socket directory: %v", err)
+		}
+	})
+	pool := startPool(b, workers, maxInFlight, filepath.Join(dir, "pool"))
 	b.Cleanup(func() {
 		if err := pool.Shutdown(context.Background()); err != nil {
 			b.Errorf("shut down benchmark pool: %v", err)
