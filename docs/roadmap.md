@@ -66,6 +66,8 @@ The worker package at this tag supports Python 3.9–3.12. See the [support matr
 
 **Goal.** A team can choose between local workers and a separate service using evidence from its workload.
 
+Try the [inference pilot](guides/inference.md) for the first two workloads and the FastAPI comparison.
+
 - Publish reproducible ticket classification and product ranking workloads with trained models, pinned dependencies and reference predictions. Include an existing Python library example.
 - Compare one worker, multiple workers, a warmed-up FastAPI service and gRPC. Evaluate go-embed-python and go-plugin with dedicated adapters. Document the extra code and exclude incompatible setups from speed comparisons. Start with 8 vCPUs and 16 GiB, then repeat on 16 vCPUs and 32 GiB. Use the same inputs, native thread settings, offered load and combined CPU and memory budget across Go and Python.
 - Count API requests per second that return all required predictions correctly and on time. Track individual predictions, partial results, fallbacks, errors and timeouts separately. A page that shows popular products is still a missed recommendation.

@@ -18,7 +18,7 @@ var templates embed.FS
 
 // version is the pyproc release this CLI belongs to. Generated projects
 // require it, so bump it together with the release tag.
-const version = "0.9.0"
+const version = "0.10.0"
 
 var rootCmd = &cobra.Command{
 	Use:   "pyproc",

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - Release candidate
+
+### Added
+
+- Replay concurrent ticket classification and product ranking against a local pyproc pool and warmed FastAPI workers. Compare the same predictions to direct Python references.
+- Record request outcomes, individual model errors and scheduled-arrival latency. Fail incomplete or invalid measurements.
+- Document the [pilot and remaining production trials](docs/guides/inference.md).
+
 ## [0.9.0] - Release candidate
 
 The Go CLI and module target v0.9.0. Use the 0.2.0 worker source from

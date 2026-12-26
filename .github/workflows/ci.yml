@@ -245,6 +245,9 @@ jobs:
           cd worker/python
           uv sync --all-extras
 
+      - name: Verify inference replay and outcome accounting
+        run: go test -race -count=1 ./bench/inference
+
       - name: Run benchmarks
         shell: bash
         working-directory: bench
