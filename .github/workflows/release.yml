@@ -6,10 +6,16 @@ on:
       - "v*.*.*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  compatibility:
+    uses: ./.github/workflows/compatibility.yml
+
   release:
+    needs: compatibility
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -17,6 +23,26 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+
+      - name: Verify source and stable version pair
+        shell: bash
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor HEAD origin/main
+          if [[ "$GITHUB_REF_NAME" != *-* ]]; then
+            python3 - <<'PY'
+          import os
+          import re
+          import tomllib
+          from pathlib import Path
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          worker = tomllib.loads(Path("worker/python/pyproject.toml").read_text())["project"]["version"]
+          cli = re.search(r'^const version = "([^"]+)"$', Path("cmd/pyproc/main.go").read_text(), re.M)
+          if not cli or tag != "v" + cli[1] or tag != "v" + worker:
+              raise SystemExit(f"Inconsistent stable tag {tag}, CLI or worker {worker}")
+          PY
+          fi
 
       - name: Install syft
         uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
@@ -51,21 +77,13 @@ jobs:
       name: pypi
       url: https://pypi.org/project/pyproc-worker/
     steps:
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Download the tested Python 3.12 wheel and sdist
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          persist-credentials: false
-
-      - name: Setup uv and Python
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4.2.0
-
-      - name: Build package
-        working-directory: worker/python
-        run: uv build --out-dir dist
+          name: tested-worker-${{ github.sha }}
+          path: dist
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
-          packages-dir: worker/python/dist/
-          # Go and Python versions differ, so a tag may not include a new worker
-          skip-existing: true
+          packages-dir: dist/

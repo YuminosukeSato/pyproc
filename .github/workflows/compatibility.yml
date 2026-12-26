@@ -5,6 +5,7 @@ on:
     branches: [main, master]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -47,3 +48,31 @@ jobs:
           # Keep pytest from adding the source tree to the import path.
           python3 -I -m pytest -q --import-mode=importlib worker/python/tests
           go test -race -count=1 -timeout 2m ./integration
+
+      - name: Keep the tested worker distributions for the release
+        if: github.ref_type == 'tag' && matrix.python == '3.12'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tested-worker-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/dist/*.whl
+            ${{ runner.temp }}/dist/*.tar.gz
+          if-no-files-found: error
+
+  upgrade:
+    name: Upgrade and rollback (Python 3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4.2.0
+        with:
+          version: '0.13.9'
+      - name: Check both upgrade orders against the pinned baseline
+        run: bash scripts/check-upgrade.sh
