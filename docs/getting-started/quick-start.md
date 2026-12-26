@@ -13,7 +13,7 @@ Get pyproc running in **5 minutes** with this step-by-step guide.
 Before you begin, ensure you have:
 
 - **Go 1.26+** installed
-- **Python 3.9+** installed (Python 3.12 recommended)
+- **Python 3.9–3.12** installed (Python 3.12 recommended)
 - **Unix-based OS** (Linux or macOS)
 
 ## Step 1: Install Dependencies
@@ -31,7 +31,7 @@ go get github.com/YuminosukeSato/pyproc@latest
 Install the Python worker package:
 
 ```bash
-pip install pyproc-worker
+pip install 'pyproc-worker @ https://github.com/YuminosukeSato/pyproc/archive/refs/tags/v0.8.0.zip#subdirectory=worker/python'
 ```
 
 ???+ tip "Using a Virtual Environment"
@@ -40,7 +40,7 @@ pip install pyproc-worker
     ```bash
     python3 -m venv venv
     source venv/bin/activate  # On Windows: venv\Scripts\activate
-    pip install pyproc-worker
+    pip install 'pyproc-worker @ https://github.com/YuminosukeSato/pyproc/archive/refs/tags/v0.8.0.zip#subdirectory=worker/python'
     ```
 
 ## Step 2: Create a Python Worker

@@ -146,33 +146,7 @@ Config: pyproc.PoolConfig{
 
 ### Health Monitoring
 
-```mermaid
-graph LR
-    HM[Health Monitor<br/>Goroutine] -->|Periodic| Check[Health Check]
-    Check -->|Success| Continue[Continue]
-    Check -->|Failure| Restart[Restart Worker]
-    Restart --> Check
-```
-
-**Health Check Steps**:
-1. Send `health` method request to worker
-2. Verify socket is still connected
-3. Check process liveness (PID exists)
-4. If any fail, trigger restart with exponential backoff
-
-**Configuration**:
-```go
-Config: pyproc.PoolConfig{
-    HealthInterval: 30 * time.Second,  // Check every 30s
-    Restart: RestartConfig{
-        Enabled:     true,
-        MaxRetries:  3,
-        BackoffBase: 1 * time.Second,
-    },
-}
-```
-
----
+Managed workers are checked for process liveness at the configured interval. A live process can still be stuck in Python. Track deadlines and correct predictions alongside the healthy count.
 
 ## Protocol Specification
 
@@ -249,27 +223,7 @@ Every message (request and response) is framed with a 4-byte big-endian length h
 
 ### Process Supervision
 
-```go
-// Worker monitors child Python process
-go func() {
-    for {
-        select {
-        case <-ctx.Done():
-            return
-        case <-time.After(healthInterval):
-            if !w.isHealthy() {
-                w.restart()
-            }
-        }
-    }
-}()
-```
-
-**Features**:
-- Automatic restart on crashes
-- Exponential backoff for repeated failures
-- Socket cleanup on restarts
-- Process zombie reaping
+A managed pool detects process exit. The application is responsible for restoring capacity. Read [Failure behavior](failure-behavior.md) before deploying.
 
 ### Connection Pooling
 
@@ -319,53 +273,9 @@ pool.Shutdown(ctx)
 | **Buffer Management** | Reduce allocations | Efficient buffer pooling |
 | **Zero-Copy Framing** | Reduce memory copying | Direct buffer writes |
 
-### Benchmarked Performance
+### Benchmarking and protocol scope
 
-**Test Environment**: M1 MacBook Pro, Go 1.22, Python 3.12
-
-| Workers | Latency (p50) | Latency (p99) | Throughput |
-|---------|---------------|---------------|------------|
-| 1       | 235μs         | ~500μs        | 4,255 req/s |
-| 2       | 124μs         | ~300μs        | 8,065 req/s |
-| 4       | 68μs          | ~200μs        | 14,706 req/s |
-| 8       | 45μs          | 125μs         | 22,222 req/s |
-
-**Parallel Benchmark** (concurrent load):
-- 8 workers: **5μs p50**, **200,000+ req/s**
-
-See [Performance Tuning Guide](../guides/performance-tuning.md) for optimization techniques.
-
----
-
-## Extensibility
-
-### Protocol Flexibility
-
-pyproc decouples framing and payload encoding:
-
-```go
-type Codec interface {
-    Encode(v interface{}) ([]byte, error)
-    Decode(data []byte, v interface{}) error
-}
-
-// Current: JSON codec
-codec := codec.NewJSONCodec()
-
-// Future: MessagePack, Protobuf, Arrow
-codec := codec.NewMsgpackCodec()
-```
-
-### Planned Protocol Support
-
-| Protocol | Version | Status | Use Case |
-|----------|---------|--------|----------|
-| **JSON** | v0.1 | ✅ Implemented | Human-readable, general-purpose |
-| **MessagePack** | v0.2 | 🚧 Planned | Binary serialization, smaller payloads |
-| **gRPC** | v0.4 | 📋 Roadmap | Industry-standard RPC |
-| **Arrow IPC** | v0.5 | 📋 Roadmap | Zero-copy for large datasets |
-
----
+[Measure the workload](../guides/performance-tuning.md) using a fixed model and resource budget. The standard pool exchanges framed JSON with a local Python worker. Direct codec tests do not imply automatic codec negotiation. Read the [versioning policy](../compatibility/versioning-policy.md) and [roadmap](../roadmap.md).
 
 ## Key Design Decisions
 
@@ -417,7 +327,7 @@ codec := codec.NewMsgpackCodec()
 - **Larger message sizes** — ~2-3x compared to binary formats
 - **Type conversion** — String → number conversions
 
-**Future**: MessagePack for performance-critical workloads.
+The worker supports an explicitly configured MessagePack codec.
 
 ---
 
@@ -447,29 +357,7 @@ graph TD
 
 ### Recovery Mechanisms
 
-| Error Type | Recovery Strategy | Implementation |
-|-----------|------------------|----------------|
-| **Connection Error** | Retry with exponential backoff | Auto-retry up to 3 times |
-| **Protocol Error** | Return error to caller | No retry (fix payload) |
-| **Worker Crash** | Restart worker process | Exponential backoff restart |
-| **System Error** | Graceful degradation | Circuit breaker pattern |
-
-**Example**:
-```go
-result, err := pool.Call(ctx, "predict", req)
-if err != nil {
-    // Check error type
-    if errors.Is(err, ErrWorkerUnavailable) {
-        // Retry with backoff
-    } else if errors.Is(err, ErrInvalidRequest) {
-        // Log and return error (no retry)
-    }
-}
-```
-
-See [Error Handling Guide](../guides/error-handling.md) for patterns.
-
----
+Only retry idempotent work within the remaining deadline. See [Error handling](../guides/error-handling.md) and [Failure behavior](failure-behavior.md).
 
 ## Security Considerations
 

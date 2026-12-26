@@ -246,44 +246,42 @@ jobs:
           uv sync --all-extras
 
       - name: Run benchmarks
+        shell: bash
+        working-directory: bench
         run: |
-          cd bench
-          go test -bench=BenchmarkLatencyPercentiles -benchmem -benchtime=10s -timeout=5m | tee benchmark_results.txt || true
-          
-          # Extract and check performance metrics
-          if grep -q "p50:" benchmark_results.txt; then
-            echo "=== Performance Results ==="
-            grep -E "p50:|p95:|p99:" benchmark_results.txt
-            
-            # Extract p50 value (in microseconds)
-            p50=$(grep "p50:" benchmark_results.txt | sed -E 's/.*p50: ([0-9.]+).*/\1/')
-            p99=$(grep "p99:" benchmark_results.txt | sed -E 's/.*p99: ([0-9.]+).*/\1/')
-            
-            echo ""
-            echo "Checking performance gates..."
-            
-            # Check p50 < 100µs
-            if [ ! -z "$p50" ]; then
-              if (( $(echo "$p50 > 100" | bc -l) )); then
-                echo "⚠️  p50 latency ${p50}µs exceeds target of 100µs (non-blocking)"
-              else
-                echo "✅ p50 latency ${p50}µs meets target (<100µs)"
-              fi
-            fi
-            
-            # Check p99 < 500µs
-            if [ ! -z "$p99" ]; then
-              if (( $(echo "$p99 > 500" | bc -l) )); then
-                echo "⚠️  p99 latency ${p99}µs exceeds target of 500µs (non-blocking)"
-              else
-                echo "✅ p99 latency ${p99}µs meets target (<500µs)"
-              fi
-            fi
-          else
-            echo "No latency metrics found in benchmark results"
-          fi
+          set -euo pipefail
+          export PATH="$GITHUB_WORKSPACE/worker/python/.venv/bin:$PATH"
+          go test -v -bench='^BenchmarkLatencyPercentiles$' -benchmem -benchtime=10s -timeout=5m . 2>&1 | tee benchmark_results.txt
+
+          # Read the final Go benchmark metrics, not calibration logs or formatted durations.
+          python3 - <<'PY'
+          import math
+          from pathlib import Path
+
+          rows = [line.split() for line in Path("benchmark_results.txt").read_text().splitlines()
+                  if "p50_us" in line.split()]
+          if len(rows) != 1:
+              raise SystemExit(f"Expected one latency result, got {len(rows)}")
+          fields = rows[0]
+          def metric(unit):
+              if fields.count(unit) != 1 or fields.index(unit) == 0:
+                  raise SystemExit(f"Missing or duplicate benchmark metric {unit}")
+              value = float(fields[fields.index(unit) - 1])
+              if not math.isfinite(value) or value <= 0:
+                  raise SystemExit(f"Invalid {unit} value {value}")
+              return value
+
+          p50, p95, p99 = (metric(unit) for unit in ("p50_us", "p95_us", "p99_us"))
+          print(f"Latency in µs: p50={p50}, p95={p95}, p99={p99}")
+          if not p50 <= p95 <= p99:
+              raise SystemExit("Latency percentiles are out of order")
+          for name, value, target in (("p50", p50, 100), ("p99", p99, 500)):
+              if value >= target:
+                  print(f"::warning::{name} latency {value} µs misses the target of <{target} µs")
+          PY
 
       - name: Upload benchmark results
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: benchmark-results

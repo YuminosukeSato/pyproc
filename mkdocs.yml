@@ -94,6 +94,7 @@ extra:
 
 nav:
   - Home: index.md
+  - Vision & Roadmap: roadmap.md
   - Getting Started:
     - Overview: getting-started/index.md
     - Quick Start: getting-started/quick-start.md
@@ -115,6 +116,9 @@ nav:
     - Troubleshooting: deployment/troubleshooting.md
   - Reference:
     - Architecture: reference/architecture.md
+    - Support Matrix: compatibility/support-matrix.md
+    - Versioning Policy: compatibility/versioning-policy.md
+    - Failure Behavior: reference/failure-behavior.md
     - Security: reference/security.md
     - Operations: reference/operations.md
     - Codec Performance: reference/codec-performance.md
