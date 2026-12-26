@@ -1,194 +1,121 @@
 # pyproc-worker
 
-Python worker implementation for [pyproc](https://github.com/YuminosukeSato/pyproc) - Call Python from Go without CGO or microservices.
+Use [pyproc](https://github.com/YuminosukeSato/pyproc) to call trusted Python functions from Go on the same host or in the same Pod. The Go pool starts Python processes and connects to each one over a Unix domain socket.
 
 ## Installation
 
+Worker 1.0.0 targets Go module `github.com/YuminosukeSato/pyproc` v1.0.0 and CPython 3.9 through 3.15. Use an interpreter that still receives security updates for production deployments.
+
+From a checkout of this version, build and install the worker in a virtual environment.
+
 ```bash
-pip install pyproc-worker
+cd worker/python
+uv sync --locked --no-editable
+source .venv/bin/activate
 ```
 
-## Quick Start
+After publication, an application can pin the same version with `uv add 'pyproc-worker==1.0.0'`. Run the Go application with that environment on `PATH` or set `WorkerConfig.PythonExec` to the environment's Python executable.
 
-Create a Python worker with your functions:
+## Quick start
+
+Save this script as `worker.py` in your application's working directory.
 
 ```python
 from pyproc_worker import expose, run_worker
 
+
 @expose
-def predict(req):
-    """Your ML model or Python logic here"""
+def predict(req: dict[str, int]) -> dict[str, int]:
+    """Double the supplied value."""
     return {"result": req["value"] * 2}
 
-@expose
-def process_data(req):
-    """Process data with Python libraries"""
-    import pandas as pd
-    df = pd.DataFrame(req["data"])
-    return df.describe().to_dict()
 
 if __name__ == "__main__":
     run_worker()
 ```
 
-Then call it from Go using pyproc:
+With the matching Go module in your project, run this program from the same directory. It prints `84`.
 
 ```go
-pool, _ := pyproc.NewPool(pyproc.PoolOptions{
-    Config: pyproc.PoolConfig{
-        Workers:              4,
-        MaxInFlight:          10,
-        MaxInFlightPerWorker: 1,
-    },
-    WorkerConfig: pyproc.WorkerConfig{
-        SocketPath:   "/tmp/pyproc.sock",
-        PythonExec:   "python3",
-        WorkerScript: "worker.py",
-    },
-}, nil)
+package main
 
-pool.Start(ctx)
-defer pool.Shutdown(ctx)
+import (
+    "context"
+    "fmt"
+    "log"
+    "os"
+    "path/filepath"
+    "time"
 
-// Call Python function
-input := map[string]interface{}{"value": 42}
-var output map[string]interface{}
-pool.Call(ctx, "predict", input, &output)
-```
+    "github.com/YuminosukeSato/pyproc/pkg/pyproc"
+)
 
-## Features
-
-- **Simple decorator-based API** - Just use `@expose` to make functions callable
-- **Automatic serialization** - Handles JSON serialization/deserialization
-- **Built-in health checks** - Health endpoint automatically exposed
-- **Graceful shutdown** - Proper cleanup on exit
-- **Logging support** - Structured logging with configurable levels
-
-## API Reference
-
-### `@expose` Decorator
-
-Makes a Python function callable from Go:
-
-```python
-@expose
-def my_function(req):
-    # req is a dict containing the request data
-    # Return a dict that will be sent back to Go
-    return {"result": "success"}
-```
-
-### `run_worker(socket_path=None)`
-
-Starts the worker and listens for requests:
-
-```python
-if __name__ == "__main__":
-    # Socket path from environment or command line
-    run_worker()
-    
-    # Or specify explicitly
-    run_worker("/tmp/my-worker.sock")
-```
-
-## Environment Variables
-
-- `PYPROC_SOCKET_PATH` - Unix domain socket path
-- `PYPROC_LOG_LEVEL` - Logging level (debug, info, warning, error)
-
-## Examples
-
-### Machine Learning Model
-
-```python
-import pickle
-from pyproc_worker import expose, run_worker
-
-# Load model at startup
-with open("model.pkl", "rb") as f:
-    model = pickle.load(f)
-
-@expose
-def predict(req):
-    features = req["features"]
-    prediction = model.predict([features])[0]
-    
-    return {
-        "prediction": int(prediction),
-        "confidence": float(model.predict_proba([features])[0].max())
+func main() {
+    dir, err := os.MkdirTemp("", "pyproc-")
+    if err != nil {
+        log.Fatal(err)
     }
+    defer os.RemoveAll(dir)
 
-if __name__ == "__main__":
-    run_worker()
-```
-
-### Data Processing
-
-```python
-import pandas as pd
-from pyproc_worker import expose, run_worker
-
-@expose
-def analyze_csv(req):
-    df = pd.DataFrame(req["data"])
-    
-    return {
-        "mean": df.mean().to_dict(),
-        "std": df.std().to_dict(),
-        "correlation": df.corr().to_dict()
+    pool, err := pyproc.NewPool(pyproc.PoolOptions{
+        Config: pyproc.PoolConfig{Workers: 1},
+        WorkerConfig: pyproc.WorkerConfig{
+            SocketPath:   filepath.Join(dir, "worker.sock"),
+            PythonExec:   "python3",
+            WorkerScript: "worker.py",
+        },
+    }, nil)
+    if err != nil {
+        panic(err)
     }
+    ctx := context.Background()
+    if err := pool.Start(ctx); err != nil {
+        panic(err)
+    }
+    defer pool.Shutdown(ctx)
 
-if __name__ == "__main__":
-    run_worker()
+    callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+    defer cancel()
+    var output map[string]int
+    if err := pool.Call(callCtx, "predict", map[string]int{"value": 42}, &output); err != nil {
+        panic(err)
+    }
+    fmt.Println(output["result"])
+}
 ```
 
-### Async Operations
+## Worker API
 
-```python
-import asyncio
-from pyproc_worker import expose, run_worker
+- `@expose` registers a synchronous function by name and returns the original function. It receives a decoded request body and must return a serializable result. Load models once at module scope. Avoid including sensitive data in exceptions because the caller can receive the error message.
+- `run_worker(socket_path=None, codec_type="auto")` starts the blocking server. An explicit socket path takes precedence over `PYPROC_SOCKET_PATH`. Omitting both raises `ValueError`. Use a dedicated directory with restricted permissions.
+- `PYPROC_CODEC_TYPE` overrides `codec_type`. Keep `auto` for the Go pool, which uses JSON. The default encoder is msgspec. Select `json` for Python's standard library or `msgpack` for a MessagePack client. The `orjson` extra is opt-in and has known security advisories ([GHSA-x24x-6cph-g679](https://github.com/advisories/GHSA-x24x-6cph-g679), [GHSA-8w9h-qcf8-jg86](https://github.com/advisories/GHSA-8w9h-qcf8-jg86)).
 
-@expose
-async def fetch_data(req):
-    url = req["url"]
-    # Async operations work automatically
-    async with aiohttp.ClientSession() as session:
-        async with session.get(url) as response:
-            data = await response.json()
-    
-    return {"data": data}
+## Command line
 
-if __name__ == "__main__":
-    run_worker()
+The Go pool launches the script directly. For a standalone worker, run the installed command with a private socket directory.
+
+```bash
+socket_dir=$(mktemp -d)
+pyproc-worker worker.py --socket-path "$socket_dir/worker.sock" --log-level info
 ```
+
+The CLI runs the script as `__main__`. The `--socket-path` option overrides `PYPROC_SOCKET_PATH` for scripts that call `run_worker()`. Log levels are `debug`, `info`, `warning` and `error`.
 
 ## Development
 
-### Running Tests
+From `worker/python`, run the Python checks with the locked dependencies.
 
 ```bash
-# Install dev dependencies
-pip install -e .[dev]
-
-# Run tests
-pytest
+uv sync --locked --all-extras --dev
+uv run --locked pytest -q --cov=pyproc_worker
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+uv run --locked ty check .
+uv build
 ```
 
-### Building from Source
-
-```bash
-git clone https://github.com/YuminosukeSato/pyproc
-cd pyproc/worker/python
-pip install -e .
-```
+See the [support matrix](https://github.com/YuminosukeSato/pyproc/blob/main/docs/compatibility/support-matrix.md) for the Go integration checks.
 
 ## License
 
-Apache 2.0 - See [LICENSE](https://github.com/YuminosukeSato/pyproc/blob/main/LICENSE) for details.
-
-## Links
-
-- [pyproc Go Library](https://github.com/YuminosukeSato/pyproc)
-- [Documentation](https://github.com/YuminosukeSato/pyproc#readme)
-- [Examples](https://github.com/YuminosukeSato/pyproc/tree/main/examples)
-- [Issue Tracker](https://github.com/YuminosukeSato/pyproc/issues)
+[Apache 2.0](https://github.com/YuminosukeSato/pyproc/blob/main/LICENSE)

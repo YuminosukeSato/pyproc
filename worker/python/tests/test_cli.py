@@ -1,0 +1,52 @@
+"""Exercise the CLI with a guarded worker script outside the current directory."""
+
+from __future__ import annotations
+
+import logging
+import sys
+from typing import TYPE_CHECKING
+
+import pytest
+
+from pyproc_worker import Worker
+from pyproc_worker.cli import main
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [([], "env.sock"), (["--socket-path", "flag.sock"], "flag.sock")],
+)
+def test_launch_script(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    options: list[str],
+    expected: str,
+) -> None:
+    """A guarded worker sees the selected socket and can import sibling code."""
+    script = tmp_path / "worker.py"
+    (tmp_path / "worker_helper.py").write_text("from pyproc_worker import run_worker\n")
+    script.write_text(
+        "import logging, sys\n"
+        "from worker_helper import run_worker\n"
+        "if __name__ == '__main__':\n"
+        "    assert sys.argv == [__file__]\n"
+        "    assert logging.getLogger().getEffectiveLevel() == logging.WARNING\n"
+        "    run_worker()\n",
+    )
+    paths: list[str] = []
+    monkeypatch.setattr(Worker, "start", lambda self: paths.append(self.socket_path))
+    monkeypatch.setenv("PYPROC_SOCKET_PATH", "env.sock")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["pyproc-worker", str(script), "--log-level", "warning", *options],
+    )
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    with caplog.at_level(logging.INFO):
+        main()
+    sys.modules.pop("worker_helper")
+    assert paths == [expected]

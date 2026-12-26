@@ -1,9 +1,11 @@
 """Command-line interface for pyproc-worker."""
 
 import argparse
-import importlib.util
 import logging
+import os
+import runpy
 import sys
+from pathlib import Path
 
 
 def main() -> None:
@@ -26,20 +28,19 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    # Set up logging
-    logging.basicConfig(
-        level=getattr(logging, args.log_level.upper()),
-        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    )
+    script = Path(args.worker_script)
+    if not script.is_file():
+        parser.error("worker_script must be a file")
+    if args.socket_path is not None:
+        os.environ["PYPROC_SOCKET_PATH"] = args.socket_path
 
-    # Import and run the worker script
-    spec = importlib.util.spec_from_file_location("worker", args.worker_script)
-    if spec and spec.loader:
-        worker_module = importlib.util.module_from_spec(spec)
-        sys.modules["worker"] = worker_module
-        spec.loader.exec_module(worker_module)
-    else:
-        sys.exit(1)
+    # The package has already configured the root logger at import time.
+    logging.getLogger().setLevel(args.log_level.upper())
+
+    # Match `python worker.py` for sibling imports, argv and the main guard.
+    sys.path.insert(0, str(script.resolve().parent))
+    sys.argv = [args.worker_script]
+    runpy.run_path(args.worker_script, run_name="__main__")
 
 
 if __name__ == "__main__":

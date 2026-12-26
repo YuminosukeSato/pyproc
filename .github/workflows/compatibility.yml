@@ -11,21 +11,13 @@ permissions:
 
 jobs:
   contracts:
-    name: ${{ matrix.probe && 'Source probe' || 'Supported' }} (Python ${{ matrix.python }})
+    name: Supported (Python ${{ matrix.python }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    continue-on-error: ${{ matrix.probe }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { python: '3.9', probe: false }
-          - { python: '3.10', probe: false }
-          - { python: '3.11', probe: false }
-          - { python: '3.12', probe: false }
-          - { python: '3.13', probe: true }
-          - { python: '3.14', probe: true }
-          - { python: '3.15', probe: true }
+        python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
     env:
       PYTHON_VERSION: ${{ matrix.python }}
     steps:
@@ -41,19 +33,17 @@ jobs:
         with:
           version: '0.13.9'
 
-      - name: Test installed worker on supported Python
-        if: ${{ !matrix.probe }}
+      - name: Build and install the wheel with locked dependencies
         run: |
-          uv sync --project worker/python --python "$PYTHON_VERSION" --locked --no-editable --extra dev --extra telemetry
-          export PATH="$GITHUB_WORKSPACE/worker/python/.venv/bin:$PATH"
-          python3 -m pytest -q --import-mode=importlib worker/python/tests
-          go test -race -count=1 -timeout 2m ./integration
+          uv sync --project worker/python --python "$PYTHON_VERSION" --locked --no-install-project --extra dev --extra telemetry
+          uv build worker/python --python "$PYTHON_VERSION" --out-dir "$RUNNER_TEMP/dist"
+          uv pip install --python worker/python/.venv/bin/python3 --no-deps "$RUNNER_TEMP"/dist/*.whl
+          uv pip check --python worker/python/.venv/bin/python3
 
-      # These versions are outside requires-python. Probe source compatibility
-      # separately without changing package metadata or the locked environment.
-      - name: Probe worker source on unsupported Python
-        if: matrix.probe
+      - name: Test the installed worker and Go contracts
         run: |
-          export PYTHONPATH="$GITHUB_WORKSPACE/worker/python"
-          uv run --isolated --no-project --python "$PYTHON_VERSION" --with 'msgspec>=0.19.0' \
-            go test -race -count=1 -timeout 2m ./integration
+          export PATH="$GITHUB_WORKSPACE/worker/python/.venv/bin:$PATH"
+          pyproc-worker --help
+          # Keep pytest from adding the source tree to the import path.
+          python3 -I -m pytest -q --import-mode=importlib worker/python/tests
+          go test -race -count=1 -timeout 2m ./integration
