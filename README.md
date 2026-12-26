@@ -10,6 +10,8 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![CI](https://github.com/YuminosukeSato/pyproc/actions/workflows/ci.yml/badge.svg)](https://github.com/YuminosukeSato/pyproc/actions/workflows/ci.yml)
 
+[Vision and roadmap](docs/roadmap.md) · [Compatibility](docs/compatibility/support-matrix.md)
+
 ## 🎯 Purpose & Problem Solved
 
 ### The Challenge
@@ -32,7 +34,7 @@ Traditional solutions all have major drawbacks:
 ### The Solution: pyproc
 
 pyproc lets you call Python functions from Go as if they were local functions, with:
-- **Zero network overhead** - Uses Unix Domain Sockets for IPC
+- **Local communication** - Uses Unix Domain Sockets for IPC
 - **Process isolation** - Python crashes don't affect your Go service
 - **True parallelism** - Multiple Python processes bypass the GIL
 - **Simple deployment** - Just your Go binary + Python scripts
@@ -70,7 +72,7 @@ pyproc is a **dedicated IPC engine for integrating Python ML/DS code into Go ser
 |----------|------|------|----------|
 | **go-embed-python** | ✅ Python runtime embedded / No Python installation required on host | ❌ Increased binary size / Python operations are DIY | Tools distributed as a single binary |
 | **go-plugin (HashiCorp)** | ✅ Multi-language plugin support / Proven in Terraform, Vault | ❌ Requires gRPC proto definitions / Not optimized for Python | Language-agnostic plugin architecture |
-| **pyproc** | ✅ Optimized for ML/DS workloads / Built-in worker pool, health checks, auto-restart / Ultra-low latency (~45µs p50) | ❌ Python-only / Same-host only | Integrating Python ML/DS into Go services |
+| **pyproc** | ✅ Optimized for ML/DS workloads / Built-in worker pool, health checks, concurrency limits | ❌ Python-only / Same-host only | Integrating Python ML/DS into Go services |
 
 ### When to Choose What
 
@@ -87,8 +89,8 @@ pyproc is a **dedicated IPC engine for integrating Python ML/DS code into Go ser
 **Choose pyproc if:**
 
 - You're calling Python ML models (PyTorch, TensorFlow) or DS libraries (pandas, NumPy) from Go
-- You need low latency (<100µs) on the same host
-- You want built-in worker pool management, health checks, and auto-restart
+- You need local calls with a measured latency budget
+- You want built-in worker pool management, health checks, and concurrency limits
 
 ### Non-Goals (Recap)
 
@@ -144,7 +146,7 @@ For detailed threat model, security architecture, and best practices, see [SECUR
 |-----------|-------------|
 | **Operating System** | Linux, macOS (Unix Domain Sockets required) |
 | **Go Version** | 1.26+ |
-| **Python Version** | 3.9+ (3.12 recommended) |
+| **Python Version** | 3.9–3.12 for pyproc-worker 0.2.0 |
 | **Deployment** | Same host/pod only |
 | **Container Runtime** | Docker, containerd, any OCI-compatible |
 | **Orchestration** | Kubernetes (same-pod), Docker Compose, systemd |
@@ -155,8 +157,7 @@ For detailed threat model, security architecture, and best practices, see [SECUR
 - **No CGO Required** - Pure Go implementation using Unix Domain Sockets
 - **Bypass Python GIL** - Run multiple Python processes in parallel
 - **Type-Safe API** - Call Python with compile-time type checking using Go generics (zero overhead)
-- **Minimal Overhead** - 45μs p50 latency, 200,000+ req/s with 8 workers
-- **Production Ready** - Health checks, graceful shutdown, automatic restarts
+- **Operations** - Health checks, caller deadlines and graceful shutdown
 - **Easy Deployment** - Single binary + Python scripts, no service mesh needed
 - **Full Observability** - OpenTelemetry tracing, Prometheus metrics, structured logging (v0.7.1+)
 
@@ -171,7 +172,7 @@ go get github.com/YuminosukeSato/pyproc@latest
 
 **Python side:**
 ```bash
-pip install pyproc-worker
+pip install 'pyproc-worker @ git+https://github.com/YuminosukeSato/pyproc.git@v0.8.0#subdirectory=worker/python'
 ```
 
 ### 2. Create a Python Worker
@@ -348,7 +349,7 @@ go get github.com/YuminosukeSato/pyproc@latest
 #### Python Worker
 ```bash
 # Install from PyPI
-pip install pyproc-worker
+pip install 'pyproc-worker @ git+https://github.com/YuminosukeSato/pyproc.git@v0.8.0#subdirectory=worker/python'
 
 # Or install from source
 cd worker/python
@@ -572,7 +573,7 @@ COPY . .
 RUN go build -o myapp .
 
 FROM python:3.11-slim
-RUN pip install pyproc-worker numpy pandas scikit-learn
+RUN pip install 'pyproc-worker @ git+https://github.com/YuminosukeSato/pyproc.git@v0.8.0#subdirectory=worker/python' numpy pandas scikit-learn
 COPY --from=builder /app/myapp /app/myapp
 COPY worker.py /app/
 WORKDIR /app
@@ -720,32 +721,7 @@ def extract_pdf_text(req):
 
 ## Benchmarks
 
-Run benchmarks locally:
-
-```bash
-# Quick benchmark
-make bench
-
-# Full benchmark suite with memory profiling
-make bench-full
-```
-
-Example results on M1 MacBook Pro:
-
-```
-BenchmarkPool/workers=1-10         10    235µs/op     4255 req/s
-BenchmarkPool/workers=2-10         10    124µs/op     8065 req/s  
-BenchmarkPool/workers=4-10         10     68µs/op    14706 req/s
-BenchmarkPool/workers=8-10         10     45µs/op    22222 req/s
-
-BenchmarkPoolParallel/workers=2-10   100    18µs/op    55556 req/s
-BenchmarkPoolParallel/workers=4-10   100     9µs/op   111111 req/s
-BenchmarkPoolParallel/workers=8-10   100     5µs/op   200000 req/s
-
-BenchmarkPoolLatency-10            100   p50: 45µs  p95: 89µs  p99: 125µs
-```
-
-The benchmarks show near-linear scaling with worker count, demonstrating the effectiveness of bypassing Python's GIL through process-based parallelism.
+With the worker dependencies installed, run `make bench-quick` for small local function calls. Use the [roadmap](docs/roadmap.md) to evaluate trained models under load. The cost of a small example function does not predict inference throughput.
 
 ## Advanced Features
 
@@ -840,11 +816,7 @@ resources:
     cpu: "1000m"
 ```
 
-**Restart Policies:**
-- Python worker restart on OOM or crash
-- Exponential backoff for failed restarts
-- Maximum 3 restart attempts per minute
-- Circuit breaker after 10 consecutive failures
+**Recovery:** Monitor worker capacity and define how your application replaces a degraded pool. See [Failure behavior](docs/reference/failure-behavior.md).
 
 **Socket Management:**
 - Use `/tmp/sockets/` or shared volume in K8s

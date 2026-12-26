@@ -77,6 +77,6 @@ The following combinations are validated in CI.
 
 - OS: ubuntu-latest
 - Runs in Go + Python (uv) environment
-- Gates on p50 < 100us, p99 < 500us
+- Advisory latency targets for a small call are p50 below 100 µs and p99 below 500 µs. Invalid measurements fail the benchmark job.
 
 Multi-version CI matrix (supported Go releases, Python 3.9-3.12) will be set up before v1.0.
