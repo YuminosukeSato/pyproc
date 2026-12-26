@@ -23,38 +23,38 @@ func TestPublicSurface(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files := token.NewFileSet()
-	var surface []string
-	for _, name := range pkg.GoFiles {
-		f, err := parser.ParseFile(files, name, nil, parser.SkipObjectResolution)
+	fileSet := token.NewFileSet()
+	var exportedDecls []string
+	for _, fileName := range pkg.GoFiles {
+		parsedFile, err := parser.ParseFile(fileSet, fileName, nil, parser.SkipObjectResolution)
 		if err != nil {
 			t.Fatal(err)
 		}
-		ast.FileExports(f)
-		for _, decl := range f.Decls {
-			if fn, ok := decl.(*ast.FuncDecl); ok {
-				fn.Body = nil
+		ast.FileExports(parsedFile)
+		for _, decl := range parsedFile.Decls {
+			if funcDecl, ok := decl.(*ast.FuncDecl); ok {
+				funcDecl.Body = nil
 			}
-			var buf bytes.Buffer
-			if err := format.Node(&buf, files, decl); err != nil {
+			var formattedDecl bytes.Buffer
+			if err := format.Node(&formattedDecl, fileSet, decl); err != nil {
 				t.Fatal(err)
 			}
-			surface = append(surface, buf.String())
+			exportedDecls = append(exportedDecls, formattedDecl.String())
 		}
 	}
-	sort.Strings(surface)
-	actual := strings.Join(surface, "\n\n") + "\n"
-	const path = "testdata/public-api.txt"
+	sort.Strings(exportedDecls)
+	currentAPI := strings.Join(exportedDecls, "\n\n") + "\n"
+	const snapshotPath = "testdata/public-api.txt"
 	if *updateSurface {
-		if err := os.WriteFile(path, []byte(actual), 0o600); err != nil {
+		if err := os.WriteFile(snapshotPath, []byte(currentAPI), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	want, err := os.ReadFile(path)
+	approvedAPI, err := os.ReadFile(snapshotPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if actual != string(want) {
+	if currentAPI != string(approvedAPI) {
 		t.Fatal("public declarations changed: inspect with go test ./pkg/pyproc -run '^TestPublicSurface$' -args -update-public-surface and git diff -- pkg/pyproc/testdata/public-api.txt")
 	}
 }
