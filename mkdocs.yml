@@ -107,6 +107,7 @@ nav:
     - Performance Tuning: guides/performance-tuning.md
     - Inference Load Tests: guides/inference.md
     - Observability: observability.md
+    - Pool Recovery: guides/recovery.md
     - Testing: guides/testing.md
   - Deployment:
     - Docker: deployment/docker.md

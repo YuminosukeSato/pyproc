@@ -816,7 +816,7 @@ resources:
     cpu: "1000m"
 ```
 
-**Recovery:** Monitor worker capacity and define how your application replaces a degraded pool. See [Failure behavior](docs/reference/failure-behavior.md).
+Monitor worker capacity and define how your application replaces a degraded pool. Try the [recovery drill](docs/guides/recovery.md) and review [failure behavior](docs/reference/failure-behavior.md).
 
 **Socket Management:**
 - Use `/tmp/sockets/` or shared volume in K8s

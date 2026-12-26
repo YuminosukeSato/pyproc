@@ -76,7 +76,7 @@ volumes:
 - **One Go process** manages one or more Python workers
 - **Each worker** listens on a dedicated Unix domain socket
 - **Workers are isolated** - crash of one doesn't affect others
-- **Automatic restart** on worker failure (configurable)
+- **Recovery** belongs to the application. The pool marks failed workers unhealthy.
 
 ## Configuration
 
@@ -104,12 +104,6 @@ poolCfg := pyproc.PoolConfig{
     MaxInFlight:    10,              // Global concurrency across the pool
     MaxInFlightPerWorker: 1,         // Per-worker in-flight cap
     HealthInterval: 30 * time.Second, // Health check frequency
-    Restart: pyproc.RestartConfig{
-        MaxAttempts:    5,
-        InitialBackoff: 1 * time.Second,
-        MaxBackoff:     30 * time.Second,
-        Multiplier:     2.0,
-    },
 }
 ```
 
@@ -117,35 +111,11 @@ poolCfg := pyproc.PoolConfig{
 
 ### Health Checks
 
-Python workers automatically expose a `health` endpoint:
-
-```python
-# Automatically registered by pyproc_worker
-def health(req):
-    return {
-        "status": "healthy",
-        "pid": os.getpid(),
-        "uptime": time.time() - start_time,
-        "requests_handled": request_count
-    }
-```
+The pool checks process health every 30 seconds by default. A healthy process can still fail to return predictions. Compare `pool.Health().HealthyWorkers` with the configured count and issue bounded known-answer calls to check the model. Readiness can stay at HTTP 200 while some workers are down.
 
 ### Metrics Collection
 
-Export Prometheus metrics from Go:
-
-```go
-// Recommended metrics endpoint
-http.Handle("/metrics", promhttp.Handler())
-http.ListenAndServe(":9090", nil)
-```
-
-Key metrics to track:
-- `pyproc_worker_requests_total` - Total requests per worker
-- `pyproc_worker_request_duration_seconds` - Request latency
-- `pyproc_worker_errors_total` - Error count by type
-- `pyproc_worker_restarts_total` - Worker restart count
-- `pyproc_pool_inflight_requests` - Current in-flight requests
+Expose `pyproc.MetricsHandler` with a `PoolWithMetrics`. Monitor the gap between `pyproc_workers_healthy` and `pyproc_workers_total` alongside `pyproc_requests_total`, `pyproc_request_duration_seconds` and `pyproc_inflight_requests`. Count application-managed pool replacements in the application. The built-in restart counter cannot track those replacements.
 
 ### Logging
 
@@ -191,17 +161,9 @@ if err := pool.Shutdown(ctx); err != nil {
 }
 ```
 
-### Worker Restart Strategy
+### Worker recovery
 
-Configure automatic restart with exponential backoff:
-
-```yaml
-restart:
-  max_attempts: 5
-  initial_backoff: 1s
-  max_backoff: 30s
-  multiplier: 2.0
-```
+`RestartConfig` is inactive. Close admission, drain outstanding calls and replace the pool from the application or deployment supervisor. A call to `Shutdown` can wait beyond its deadline, so supervise the entire operation externally. Verify the new generation before resuming traffic and serve readiness from that same generation. See the [recovery drill and rollback procedure](../guides/recovery.md).
 
 ## Resource Management
 
@@ -302,13 +264,7 @@ logger := pyproc.NewLogger(pyproc.LoggingConfig{
 
 ### Health Check Failures
 
-Check worker health status:
-
-```bash
-# Manual health check
-echo '{"id":1,"method":"health","body":{}}' | \
-  nc -U /tmp/pyproc.sock
-```
+Inspect `pool.Health()` and check for errors or deadlines on a known input. Verify the deployed model and worker versions. Use a pyproc client to probe a worker because the Unix socket expects framed messages.
 
 ## Security Best Practices
 

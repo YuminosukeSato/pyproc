@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - Release candidate
+
+### Added
+
+- Exercise partial and total worker loss, verify readiness, inspect child and socket cleanup and check known answers from the replacement generation.
+- Document [application-managed recovery and rollback](docs/guides/recovery.md), including how to handle an uncertain call outcome.
+
+### Fixed
+
+- Correct operations guidance about worker restarts, health checks and shutdown deadlines.
+
 ## [0.10.0] - Release candidate
 
 ### Added

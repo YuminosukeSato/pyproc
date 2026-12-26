@@ -74,9 +74,8 @@ semaphore := make(chan struct{}, workers * maxInFlight)
 ### Health Monitoring
 
 - Periodic health checks via dedicated goroutine
-- Connection testing to verify worker responsiveness
 - Process liveness verification
-- Automatic restart on failure (configurable)
+- Application-owned [pool replacement and model probes](guides/recovery.md)
 
 ## Protocol Specification
 
@@ -123,9 +122,9 @@ Error:
 
 ## Reliability Features
 
-- **Process Supervision**: Go supervises worker processes and restarts on exit
+- **Process Supervision**: Go detects worker exits. The application replaces a degraded pool
 - **Health Endpoint**: `health` function always exposed by Python worker
-- **Socket Cleanup**: Socket paths cleaned up on restarts
+- **Socket Cleanup**: Check for stale sockets after a crash and verify ownership before cleanup
 - **Connection Pooling**: Reuse connections to reduce overhead
 - **Graceful Shutdown**: Proper cleanup of resources
 
