@@ -23,134 +23,146 @@ import (
 )
 
 // Read-side and inherited descriptors have no output left to flush.
-func closeReader(c io.Closer) {
-	if err := c.Close(); err != nil {
+func closeAndLogError(descriptor io.Closer) {
+	if err := descriptor.Close(); err != nil {
 		log.Printf("close descriptor: %v", err)
 	}
 }
 
-func newClient(size int) *http.Client {
+func newHTTPClient(maxIdleConns int) *http.Client {
 	return &http.Client{
-		Transport:     &http.Transport{DisableCompression: true, MaxIdleConnsPerHost: size, MaxIdleConns: size},
+		Transport:     &http.Transport{DisableCompression: true, MaxIdleConnsPerHost: maxIdleConns, MaxIdleConns: maxIdleConns},
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
 
-// startHTTP gives each Uvicorn process an already bound loopback socket.
+// startFastAPIWorker gives each Uvicorn process an already bound loopback socket.
 // The child runs one event loop, and the caller leases one URL per call.
-func startHTTP(ctx context.Context, python string, env []string, urls chan string, wg *sync.WaitGroup) error {
+func startFastAPIWorker(
+	ctx context.Context, pythonExec string, workerEnv []string,
+	availableWorkerURLs chan string, workerProcesses *sync.WaitGroup,
+) error {
 	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		return fmt.Errorf("bind worker: %w", err)
 	}
-	defer closeReader(listener)
-	fd, err := listener.File()
+	defer closeAndLogError(listener)
+	listenerFile, err := listener.File()
 	if err != nil {
 		return fmt.Errorf("copy socket: %w", err)
 	}
-	defer closeReader(fd)
-	cmd := exec.CommandContext(ctx, python, "worker.py")
-	cmd.ExtraFiles = []*os.File{fd}
-	cmd.Env = append(os.Environ(), env...)
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
+	defer closeAndLogError(listenerFile)
+	workerCmd := exec.CommandContext(ctx, pythonExec, "worker.py")
+	workerCmd.ExtraFiles = []*os.File{listenerFile}
+	workerCmd.Env = append(os.Environ(), workerEnv...)
+	workerCmd.Stderr = os.Stderr
+	if err := workerCmd.Start(); err != nil {
 		return fmt.Errorf("start FastAPI: %w", err)
 	}
-	wg.Go(func() {
-		if err := cmd.Wait(); err != nil && ctx.Err() == nil {
+	workerProcesses.Go(func() {
+		if err := workerCmd.Wait(); err != nil && ctx.Err() == nil {
 			log.Printf("HTTP worker exited: %v", err)
 		}
 	})
 	select {
-	case urls <- "http://" + listener.Addr().String() + "/":
+	case availableWorkerURLs <- "http://" + listener.Addr().String() + "/":
 		return nil
 	case <-ctx.Done():
 		return fmt.Errorf("start worker: %w", ctx.Err())
 	}
 }
 
-func httpAdapter(urls chan string, client *http.Client) invoke {
-	return func(ctx context.Context, q call, p *prediction) error {
-		var url string
+func fastAPIPredictor(availableWorkerURLs chan string, client *http.Client) predictFunc {
+	return func(ctx context.Context, modelCall predictionRequest, predictionResult *prediction) error {
+		var workerURL string
 		select {
-		case url = <-urls:
-			defer func() { urls <- url }()
+		case workerURL = <-availableWorkerURLs:
+			defer func() { availableWorkerURLs <- workerURL }()
 		case <-ctx.Done():
 			return fmt.Errorf("wait for HTTP worker: %w", ctx.Err())
 		}
-		b, err := json.Marshal(q)
+		requestBody, err := json.Marshal(modelCall)
 		if err != nil {
 			return fmt.Errorf("marshal call: %w", err)
 		}
-		req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(b))
+		req, err := http.NewRequestWithContext(ctx, "POST", workerURL, bytes.NewReader(requestBody))
 		if err != nil {
 			return fmt.Errorf("build call: %w", err)
 		}
 		req.Header.Set("Content-Type", "application/json")
-		res, err := client.Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			return fmt.Errorf("HTTP worker: %w", err)
 		}
-		defer closeReader(res.Body)
-		if res.StatusCode != 200 {
-			return fmt.Errorf("HTTP worker status %d", res.StatusCode)
+		defer closeAndLogError(resp.Body)
+		if resp.StatusCode != 200 {
+			return fmt.Errorf("HTTP worker status %d", resp.StatusCode)
 		}
-		if err := json.NewDecoder(res.Body).Decode(p); err != nil {
+		if err := json.NewDecoder(resp.Body).Decode(predictionResult); err != nil {
 			return fmt.Errorf("decode prediction: %w", err)
 		}
 		return nil
 	}
 }
 
-func serve(args []string) (result error) {
-	fs := flag.NewFlagSet("serve", flag.ExitOnError)
-	adapter := fs.String("adapter", "P", "P (pyproc) or H (FastAPI)")
-	data := fs.String("data", "", "fixture directory")
-	listen := fs.String("listen", "127.0.0.1:8080", "API address")
-	python := fs.String("python", "python", "worker interpreter")
-	workers := fs.Int("workers", 2, "Python processes")
-	models := fs.Int("models", 2, "number of models (1 or 2)")
-	batchAfter := fs.Duration("batch-after", 2*time.Minute, "delay from first API request to batch start")
-	batchFor := fs.Duration("batch-for", 0, "history processing duration (disabled by default)")
-	limit := fs.Int("limit", 256, "maximum admitted HTTP requests")
-	_ = fs.Parse(args)
-	if *models != 1 && *models != 2 {
+func serveInference(args []string) (serveErr error) {
+	flags := flag.NewFlagSet("serve", flag.ExitOnError)
+	adapter := flags.String("adapter", "P", "P (pyproc) or H (FastAPI)")
+	fixtureDir := flags.String("data", "", "fixture directory")
+	listenAddr := flags.String("listen", "127.0.0.1:8080", "API address")
+	pythonExec := flags.String("python", "python", "worker interpreter")
+	workerCount := flags.Int("workers", 2, "Python processes")
+	modelCount := flags.Int("models", 2, "number of models (1 or 2)")
+	batchDelay := flags.Duration("batch-after", 2*time.Minute, "delay from first API request to batch start")
+	batchDuration := flags.Duration("batch-for", 0, "history processing duration (disabled by default)")
+	maxInFlight := flags.Int("limit", 256, "maximum admitted HTTP requests")
+	_ = flags.Parse(args)
+	if *modelCount != 1 && *modelCount != 2 {
 		return errors.New("models must be 1 or 2")
 	}
-	if *batchAfter < 0 || *batchFor < 0 || (*batchFor > 0 && *workers < 4) {
+	if *batchDelay < 0 || *batchDuration < 0 || (*batchDuration > 0 && *workerCount < 4) {
 		return errors.New("batch needs at least four workers and nonnegative durations")
 	}
-	if *workers < 1 || *limit < 1 {
+	if *workerCount < 1 || *maxInFlight < 1 {
 		return errors.New("workers and limit must be positive")
 	}
-	rows, err := readFixtures(*data)
+	references, err := readReferenceCases(*fixtureDir)
 	if err != nil {
 		return err
 	}
-	f := rows[0]
-	a := api{version: f.Version, models: *models, active: make(chan struct{}, *limit)}
-	lifetime, stop := context.WithCancel(context.Background())
-	defer stop()
-	signals, done := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer done()
-	path := filepath.Join(*data, "model.joblib")
-	start := time.Now()
+	probeFixture := references[0]
+	handler := inferenceHandler{
+		modelVersion: probeFixture.Version, modelCount: *modelCount,
+		admissionSlots: make(chan struct{}, *maxInFlight),
+	}
+	workerCtx, stopWorkers := context.WithCancel(context.Background())
+	defer stopWorkers()
+	shutdownCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	modelPath := filepath.Join(*fixtureDir, "model.joblib")
+	startupStartedAt := time.Now()
 	switch *adapter {
 	case "P":
-		dir, err := os.MkdirTemp("", "inference-*")
+		socketDir, err := os.MkdirTemp("", "inference-*")
 		if err != nil {
 			return fmt.Errorf("create socket directory: %w", err)
 		}
-		defer func() { result = errors.Join(result, os.RemoveAll(dir)) }()
+		defer func() { serveErr = errors.Join(serveErr, os.RemoveAll(socketDir)) }()
 		pool, err := pyproc.NewPool(pyproc.PoolOptions{
-			Config: pyproc.PoolConfig{Workers: *workers, MaxInFlight: *workers, MaxInFlightPerWorker: 1, HealthInterval: time.Second},
-			WorkerConfig: pyproc.WorkerConfig{PythonExec: *python, WorkerScript: "worker.py", SocketPath: filepath.Join(dir, "worker"), StartTimeout: 30 * time.Second,
-				Env: map[string]string{"INFERENCE_MODEL": path, "INFERENCE_ADAPTER": "P", "PYPROC_CODEC_TYPE": "json"}},
+			Config: pyproc.PoolConfig{
+				Workers: *workerCount, MaxInFlight: *workerCount,
+				MaxInFlightPerWorker: 1, HealthInterval: time.Second,
+			},
+			WorkerConfig: pyproc.WorkerConfig{
+				PythonExec: *pythonExec, WorkerScript: "worker.py",
+				SocketPath: filepath.Join(socketDir, "worker"), StartTimeout: 30 * time.Second,
+				Env: map[string]string{"INFERENCE_MODEL": modelPath, "INFERENCE_ADAPTER": "P", "PYPROC_CODEC_TYPE": "json"},
+			},
 		}, nil)
 		if err != nil {
 			return fmt.Errorf("create pool: %w", err)
 		}
-		if err := pool.Start(lifetime); err != nil {
+		if err := pool.Start(workerCtx); err != nil {
 			return fmt.Errorf("start pool: %w", err)
 		}
 		defer func() {
@@ -158,72 +170,76 @@ func serve(args []string) (result error) {
 				log.Printf("shutdown: %v", err)
 			}
 		}()
-		a.predict = func(ctx context.Context, q call, p *prediction) error {
-			if err := pool.Call(ctx, "predict", q, p); err != nil {
+		handler.predict = func(ctx context.Context, modelCall predictionRequest, predictionResult *prediction) error {
+			if err := pool.Call(ctx, "predict", modelCall, predictionResult); err != nil {
 				return fmt.Errorf("pyproc: %w", err)
 			}
 			return nil
 		}
 	case "H":
-		urls := make(chan string, *workers)
-		client := newClient(*workers)
-		var wg sync.WaitGroup
-		defer func() { client.CloseIdleConnections(); stop(); wg.Wait() }()
-		for range *workers {
-			if err := startHTTP(lifetime, *python, []string{"INFERENCE_MODEL=" + path, "INFERENCE_ADAPTER=H"}, urls, &wg); err != nil {
+		availableWorkerURLs := make(chan string, *workerCount)
+		client := newHTTPClient(*workerCount)
+		var workerProcesses sync.WaitGroup
+		defer func() { client.CloseIdleConnections(); stopWorkers(); workerProcesses.Wait() }()
+		for range *workerCount {
+			if err := startFastAPIWorker(
+				workerCtx, *pythonExec, []string{"INFERENCE_MODEL=" + modelPath, "INFERENCE_ADAPTER=H"},
+				availableWorkerURLs, &workerProcesses,
+			); err != nil {
 				return err
 			}
 		}
-		a.predict = httpAdapter(urls, client)
+		handler.predict = fastAPIPredictor(availableWorkerURLs, client)
 	default:
 		return errors.New("adapter must be P or H")
 	}
-	probes, cancel := context.WithTimeout(signals, 60*time.Second)
-	defer cancel()
-	if err := verifyWorkers(probes, a, *workers, f); err != nil {
+	probeCtx, cancelProbes := context.WithTimeout(shutdownCtx, 60*time.Second)
+	defer cancelProbes()
+	if err := verifyWorkerPredictions(probeCtx, handler, *workerCount, probeFixture); err != nil {
 		return fmt.Errorf("startup validation: %w", err)
 	}
-	elapsed := time.Since(start)
-	listener, err := net.Listen("tcp", *listen)
+	startupDuration := time.Since(startupStartedAt)
+	listener, err := net.Listen("tcp", *listenAddr)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	log.Printf("ready adapter=%s workers=%d version=%s startup=%s addr=%s", *adapter, *workers, f.Version, elapsed, listener.Addr())
-	server := http.Server{Handler: a, ReadTimeout: time.Second, WriteTimeout: time.Second, IdleTimeout: 90 * time.Second}
-	finished := make(chan error, 2)
-	if *batchFor > 0 {
-		var once sync.Once
-		var wg sync.WaitGroup
-		batchCtx, endBatch := context.WithCancel(signals)
-		defer func() { endBatch(); wg.Wait() }()
+	log.Printf("ready adapter=%s workers=%d version=%s startup=%s addr=%s",
+		*adapter, *workerCount, probeFixture.Version, startupDuration, listener.Addr())
+	server := http.Server{Handler: handler, ReadTimeout: time.Second, WriteTimeout: time.Second, IdleTimeout: 90 * time.Second}
+	serverErrors := make(chan error, 2)
+	if *batchDuration > 0 {
+		var startBatchOnce sync.Once
+		var batchTasks sync.WaitGroup
+		batchCtx, cancelBatch := context.WithCancel(shutdownCtx)
+		defer func() { cancelBatch(); batchTasks.Wait() }()
 		server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			once.Do(func() {
-				wg.Go(func() {
+			startBatchOnce.Do(func() {
+				batchTasks.Go(func() {
 					select {
 					case <-batchCtx.Done():
 						return
-					case <-time.After(*batchAfter):
+					case <-time.After(*batchDelay):
 					}
-					if err := runBatch(batchCtx, a, rows, *workers/4, *batchFor); err != nil {
+					if err := replayHistory(batchCtx, handler, references, *workerCount/4, *batchDuration); err != nil {
 						select {
-						case finished <- err:
+						case serverErrors <- err:
 						case <-batchCtx.Done():
 						}
 					}
 				})
 			})
-			a.ServeHTTP(w, r)
+			handler.ServeHTTP(w, r)
 		})
 	}
-	go func() { finished <- server.Serve(listener) }()
+	go func() { serverErrors <- server.Serve(listener) }()
 	select {
-	case err := <-finished:
+	case err := <-serverErrors:
 		_ = server.Close()
 		return fmt.Errorf("HTTP server: %w", err)
-	case <-signals.Done():
-		drain, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		if err := server.Shutdown(drain); err != nil {
+	case <-shutdownCtx.Done():
+		drainCtx, cancelDrain := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancelDrain()
+		if err := server.Shutdown(drainCtx); err != nil {
 			return fmt.Errorf("drain: %w", err)
 		}
 		return nil
@@ -237,9 +253,9 @@ func main() {
 	var err error
 	switch os.Args[1] {
 	case "serve":
-		err = serve(os.Args[2:])
+		err = serveInference(os.Args[2:])
 	case "run":
-		err = run(os.Args[2:])
+		err = runLoadTest(os.Args[2:])
 	default:
 		err = errors.New("unknown command")
 	}

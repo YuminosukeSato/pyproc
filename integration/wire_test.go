@@ -20,9 +20,9 @@ type wireResponse struct {
 	Error string  `json:"error" msgpack:"error"`
 }
 
-func exchange(t *testing.T, path string, codec pyproc.Codec, payload []byte) wireResponse {
+func exchangeWireFrame(t *testing.T, socketPath string, codec pyproc.Codec, encodedRequest []byte) wireResponse {
 	t.Helper()
-	conn, err := net.DialTimeout("unix", path, 5*time.Second)
+	conn, err := net.DialTimeout("unix", socketPath, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,25 +31,25 @@ func exchange(t *testing.T, path string, codec pyproc.Codec, payload []byte) wir
 		t.Fatal(err)
 	}
 	// Check the four-byte network-order prefix without using pyproc's framer.
-	if err := binary.Write(conn, binary.BigEndian, uint32(len(payload))); err != nil {
+	if err := binary.Write(conn, binary.BigEndian, uint32(len(encodedRequest))); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Write(payload); err != nil {
+	if _, err := conn.Write(encodedRequest); err != nil {
 		t.Fatal(err)
 	}
-	var length uint32
-	if err := binary.Read(conn, binary.BigEndian, &length); err != nil {
+	var responseSize uint32
+	if err := binary.Read(conn, binary.BigEndian, &responseSize); err != nil {
 		t.Fatal(err)
 	}
-	if length == 0 || length > 10*1024*1024 {
-		t.Fatalf("invalid response frame size %d", length)
+	if responseSize == 0 || responseSize > 10*1024*1024 {
+		t.Fatalf("invalid response frame size %d", responseSize)
 	}
-	body := make([]byte, length)
-	if _, err := io.ReadFull(conn, body); err != nil {
+	encodedResponse := make([]byte, responseSize)
+	if _, err := io.ReadFull(conn, encodedResponse); err != nil {
 		t.Fatal(err)
 	}
 	var response wireResponse
-	if err := codec.Unmarshal(body, &response); err != nil {
+	if err := codec.Unmarshal(encodedResponse, &response); err != nil {
 		t.Fatal(err)
 	}
 	if response.ID == nil || response.OK == nil {
@@ -60,19 +60,19 @@ func exchange(t *testing.T, path string, codec pyproc.Codec, payload []byte) wir
 
 // TestWire checks the public codecs directly because Pool always speaks JSON.
 func TestWire(t *testing.T) {
-	for _, tc := range []struct {
+	for _, codecCase := range []struct {
 		codec     pyproc.CodecType
 		malformed []byte
 	}{
 		{pyproc.CodecJSON, []byte(`{"id":`)},
 		{pyproc.CodecMessagePack, []byte{0xc1}}, // Reserved MessagePack byte.
 	} {
-		t.Run(string(tc.codec), func(t *testing.T) {
-			codec, err := pyproc.NewCodec(tc.codec)
+		t.Run(string(codecCase.codec), func(t *testing.T) {
+			codec, err := pyproc.NewCodec(codecCase.codec)
 			if err != nil {
 				t.Fatal(err)
 			}
-			worker := pyproc.NewWorker(workerConfig(t, string(tc.codec)), nil)
+			worker := pyproc.NewWorker(contractWorkerConfig(t, string(codecCase.codec)), nil)
 			if err := worker.Start(context.Background()); err != nil {
 				t.Fatal(err)
 			}
@@ -81,24 +81,24 @@ func TestWire(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			path := worker.GetSocketPath()
-			bad := exchange(t, path, codec, tc.malformed)
-			if *bad.ID != 0 || *bad.OK || bad.Error == "" {
-				t.Fatalf("expected malformed request error, got id=%d ok=%t error=%q", *bad.ID, *bad.OK, bad.Error)
+			socketPath := worker.GetSocketPath()
+			errorReply := exchangeWireFrame(t, socketPath, codec, codecCase.malformed)
+			if *errorReply.ID != 0 || *errorReply.OK || errorReply.Error == "" {
+				t.Fatalf("expected malformed request error, got id=%d ok=%t error=%q", *errorReply.ID, *errorReply.OK, errorReply.Error)
 			}
 
 			// A fresh connection must work after the malformed request.
 			// Check exact ID preservation above the range of float64 integers.
-			const id uint64 = 1<<53 + 1
-			payload, err := codec.Marshal(map[string]any{
-				"id": id, "method": "square", "body": 12, "future_field": true,
+			const requestID uint64 = 1<<53 + 1
+			encodedRequest, err := codec.Marshal(map[string]any{
+				"id": requestID, "method": "square", "body": 12, "future_field": true,
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			resp := exchange(t, path, codec, payload)
-			if *resp.ID != id || !*resp.OK || resp.Body != 144 || resp.Error != "" {
-				t.Fatalf("unexpected response id=%d ok=%t body=%d error=%q", *resp.ID, *resp.OK, resp.Body, resp.Error)
+			squareReply := exchangeWireFrame(t, socketPath, codec, encodedRequest)
+			if *squareReply.ID != requestID || !*squareReply.OK || squareReply.Body != 144 || squareReply.Error != "" {
+				t.Fatalf("unexpected response id=%d ok=%t body=%d error=%q", *squareReply.ID, *squareReply.OK, squareReply.Body, squareReply.Error)
 			}
 		})
 	}

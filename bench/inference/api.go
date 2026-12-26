@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-type input struct {
+type inferenceInput struct {
 	Tenant int    `json:"tenant,omitempty"`
 	Ticket int    `json:"ticket,omitempty"`
 	Text   string `json:"text,omitempty"`
@@ -21,13 +21,13 @@ type input struct {
 	Items  []int  `json:"items,omitempty"`
 }
 
-type request struct {
-	ID    string `json:"id"`
-	Input input  `json:"input"`
+type inferenceRequest struct {
+	ID    string         `json:"id"`
+	Input inferenceInput `json:"input"`
 }
 
-type call struct {
-	request
+type predictionRequest struct {
+	inferenceRequest
 	Model int `json:"model"`
 }
 
@@ -47,144 +47,154 @@ type prediction struct {
 	CallNS  int64     `json:"call_ns,omitempty"`
 }
 
-type response struct {
+type inferenceResponse struct {
 	ID          string       `json:"id"`
 	Predictions []prediction `json:"predictions,omitempty"`
 	Top         []int        `json:"top,omitempty"`
 	Fallback    string       `json:"fallback,omitempty"`
 }
 
-type fixture struct {
-	Input    input        `json:"input"`
-	Expected []prediction `json:"expected"`
-	Version  string       `json:"version"`
-	Top1     []int        `json:"top1"`
-	Top2     []int        `json:"top2"`
+type referenceCase struct {
+	Input              inferenceInput `json:"input"`
+	Expected           []prediction   `json:"expected"`
+	Version            string         `json:"version"`
+	SingleModelRanking []int          `json:"top1"`
+	TwoModelRanking    []int          `json:"top2"`
 }
 
-func (p prediction) matches(q call, version string) bool {
-	return p.ID == q.ID && p.Tenant == q.Input.Tenant && p.Ticket == q.Input.Ticket &&
-		p.User == q.Input.User && p.Version == version && p.Model != nil && *p.Model == q.Model &&
-		p.PID > 0 && p.Start > 0 && p.End >= p.Start && p.Failure == ""
+func (actual prediction) matchesCall(modelCall predictionRequest, expectedVersion string) bool {
+	return actual.ID == modelCall.ID && actual.Tenant == modelCall.Input.Tenant &&
+		actual.Ticket == modelCall.Input.Ticket && actual.User == modelCall.Input.User &&
+		actual.Version == expectedVersion && actual.Model != nil && *actual.Model == modelCall.Model &&
+		actual.PID > 0 && actual.Start > 0 && actual.End >= actual.Start && actual.Failure == ""
 }
 
-func (p prediction) correct(want prediction) bool {
-	if p.Label != want.Label || len(p.Scores) == 0 || len(p.Scores) != len(want.Scores) {
+func (actual prediction) matchesReference(expected prediction) bool {
+	if actual.Label != expected.Label || len(actual.Scores) == 0 || len(actual.Scores) != len(expected.Scores) {
 		return false
 	}
-	for i, x := range p.Scores {
-		if !(math.Abs(x-want.Scores[i]) <= 1e-5) {
+	for i, score := range actual.Scores {
+		if !(math.Abs(score-expected.Scores[i]) <= 1e-5) {
 			return false
 		}
 	}
 	return true
 }
 
-// rank orders equal scores by product ID, independent of input order.
-func rank(items []int, ps []prediction) []int {
-	scores := make(map[int]float64, len(items))
-	for _, p := range ps {
-		for i, item := range items {
-			scores[item] += p.Scores[i] / float64(len(ps))
+// rankProducts orders equal scores by product ID, independent of input order.
+func rankProducts(productIDs []int, predictions []prediction) []int {
+	meanScores := make(map[int]float64, len(productIDs))
+	for _, modelResult := range predictions {
+		for i, productID := range productIDs {
+			meanScores[productID] += modelResult.Scores[i] / float64(len(predictions))
 		}
 	}
-	ids := slices.Clone(items)
-	slices.SortFunc(ids, func(a, b int) int {
-		if scores[a] > scores[b] {
+	rankedIDs := slices.Clone(productIDs)
+	slices.SortFunc(rankedIDs, func(a, b int) int {
+		if meanScores[a] > meanScores[b] {
 			return -1
 		}
-		if scores[a] < scores[b] {
+		if meanScores[a] < meanScores[b] {
 			return 1
 		}
 		return a - b
 	})
-	return ids[:min(len(ids), 10)]
+	return rankedIDs[:min(len(rankedIDs), 10)]
 }
 
-type invoke func(context.Context, call, *prediction) error
+type predictFunc func(context.Context, predictionRequest, *prediction) error
 
-type api struct {
-	predict invoke
-	version string
-	models  int
-	active  chan struct{}
+type inferenceHandler struct {
+	predict        predictFunc
+	modelVersion   string
+	modelCount     int
+	admissionSlots chan struct{}
 }
 
-func (a api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (handler inferenceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 150*time.Millisecond)
 	defer cancel()
 	select {
-	case a.active <- struct{}{}:
-		defer func() { <-a.active }()
+	case handler.admissionSlots <- struct{}{}:
+		defer func() { <-handler.admissionSlots }()
 	case <-ctx.Done():
 		return
 	default:
 		http.Error(w, "busy", http.StatusTooManyRequests)
 		return
 	}
-	var req request
-	if r.Method != "POST" || json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&req) != nil || req.ID == "" {
+	var inferenceReq inferenceRequest
+	if r.Method != "POST" ||
+		json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&inferenceReq) != nil || inferenceReq.ID == "" {
 		http.Error(w, "invalid input", http.StatusBadRequest)
 		return
 	}
-	ps := make([]prediction, a.models)
-	errs := make([]error, a.models)
-	var wg sync.WaitGroup
-	for i := range a.models {
-		wg.Go(func() {
-			start := time.Now()
-			errs[i] = a.predict(ctx, call{req, i}, &ps[i])
-			ps[i].CallNS = time.Since(start).Nanoseconds()
+	predictions := make([]prediction, handler.modelCount)
+	modelErrors := make([]error, handler.modelCount)
+	var modelCalls sync.WaitGroup
+	for modelIndex := range handler.modelCount {
+		modelCalls.Go(func() {
+			callStart := time.Now()
+			modelErrors[modelIndex] = handler.predict(ctx, predictionRequest{inferenceReq, modelIndex}, &predictions[modelIndex])
+			predictions[modelIndex].CallNS = time.Since(callStart).Nanoseconds()
 		})
 	}
-	wg.Wait()
-	out := response{ID: req.ID, Predictions: ps}
+	modelCalls.Wait()
+	reply := inferenceResponse{ID: inferenceReq.ID, Predictions: predictions}
 	w.Header().Set("Content-Type", "application/json")
-	failed := ctx.Err() != nil
-	for i, p := range ps {
-		if errs[i] != nil {
-			reason := "call_error"
-			if errors.Is(errs[i], context.DeadlineExceeded) {
-				reason = "deadline"
-			} else if errors.Is(errs[i], context.Canceled) {
-				reason = "cancelled"
+	needsFallback := ctx.Err() != nil
+	for modelIndex, modelResult := range predictions {
+		if modelErrors[modelIndex] != nil {
+			failureKind := "call_error"
+			if errors.Is(modelErrors[modelIndex], context.DeadlineExceeded) {
+				failureKind = "deadline"
+			} else if errors.Is(modelErrors[modelIndex], context.Canceled) {
+				failureKind = "cancelled"
 			}
-			ps[i] = prediction{ID: req.ID, Model: &i, CallNS: p.CallNS, Failure: reason}
-			failed = true
+			predictions[modelIndex] = prediction{
+				ID: inferenceReq.ID, Model: &modelIndex,
+				CallNS: modelResult.CallNS, Failure: failureKind,
+			}
+			needsFallback = true
 			continue
 		}
-		if !p.matches(call{req, i}, a.version) || (req.Input.User != 0 && len(p.Scores) != len(req.Input.Items)) {
+		if !modelResult.matchesCall(predictionRequest{inferenceReq, modelIndex}, handler.modelVersion) ||
+			(inferenceReq.Input.User != 0 && len(modelResult.Scores) != len(inferenceReq.Input.Items)) {
 			http.Error(w, "integrity violation", http.StatusBadGateway)
 			return
 		}
 	}
-	if failed {
-		out.Fallback = "review"
-		if req.Input.User != 0 {
-			out.Fallback = "popular"
-			out.Top = []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+	if needsFallback {
+		reply.Fallback = "review"
+		if inferenceReq.Input.User != 0 {
+			reply.Fallback = "popular"
+			reply.Top = []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
 		}
 	} else {
-		if req.Input.User != 0 {
-			out.Top = rank(req.Input.Items, ps)
+		if inferenceReq.Input.User != 0 {
+			reply.Top = rankProducts(inferenceReq.Input.Items, predictions)
 		}
 	}
-	_ = json.NewEncoder(w).Encode(out)
+	_ = json.NewEncoder(w).Encode(reply)
 }
 
-func verifyWorkers(ctx context.Context, a api, workers int, f fixture) error {
-	for i := range a.models {
-		seen := make(map[int]bool)
-		for n := range workers {
-			q := call{request{fmt.Sprintf("probe-%d-%d", i, n), f.Input}, i}
-			var p prediction
-			if err := a.predict(ctx, q, &p); err != nil {
-				return fmt.Errorf("probe model %d: %w", i, err)
+func verifyWorkerPredictions(
+	ctx context.Context, handler inferenceHandler, workerCount int, reference referenceCase,
+) error {
+	for modelIndex := range handler.modelCount {
+		probedPIDs := make(map[int]bool)
+		for probeIndex := range workerCount {
+			probeCall := predictionRequest{inferenceRequest{fmt.Sprintf("probe-%d-%d", modelIndex, probeIndex), reference.Input}, modelIndex}
+			var probeResult prediction
+			if err := handler.predict(ctx, probeCall, &probeResult); err != nil {
+				return fmt.Errorf("probe model %d: %w", modelIndex, err)
 			}
-			if !p.matches(q, f.Version) || !p.correct(f.Expected[i]) || p.PID <= 0 || seen[p.PID] {
-				return fmt.Errorf("invalid or duplicate worker probe for model %d, pid %d", i, p.PID)
+			if !probeResult.matchesCall(probeCall, reference.Version) ||
+				!probeResult.matchesReference(reference.Expected[modelIndex]) ||
+				probeResult.PID <= 0 || probedPIDs[probeResult.PID] {
+				return fmt.Errorf("invalid or duplicate worker probe for model %d, pid %d", modelIndex, probeResult.PID)
 			}
-			seen[p.PID] = true
+			probedPIDs[probeResult.PID] = true
 		}
 	}
 	return nil

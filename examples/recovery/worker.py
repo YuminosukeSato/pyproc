@@ -8,31 +8,31 @@ from pathlib import Path
 
 from pyproc_worker import expose, run_worker
 
-GENERATION = os.environ["DRILL_GENERATION"]
-INJECT = Path(__file__).with_name("inject")
+POOL_GENERATION = os.environ["DRILL_GENERATION"]
+FAULT_MARKER = Path(__file__).with_name("inject")
 
 
 @expose
-def double(req: dict[str, int]) -> dict[str, int | str]:
+def double(request: dict[str, int]) -> dict[str, int | str]:
     """Double an integer or simulate a crash during the call.
 
     Args:
-        req: A synthetic request ID and value.
+        request: A synthetic request ID and value.
 
     Returns:
         The result with the request, process and pool identities.
 
     """
-    result = 2 * req["value"]
+    doubled_value = 2 * request["value"]
     # Only the Go harness arms this fault in its private directory.
     # No request field can select a process or cause it to exit.
-    if GENERATION == "initial" and INJECT.exists():
+    if POOL_GENERATION == "initial" and FAULT_MARKER.exists():
         os._exit(75)
     return {
-        "id": req["id"],
-        "result": result,
+        "id": request["id"],
+        "result": doubled_value,
         "pid": os.getpid(),
-        "generation": GENERATION,
+        "generation": POOL_GENERATION,
     }
 
 
