@@ -9,57 +9,57 @@ import (
 )
 
 // buildInModule compiles a generated file against this repository's own API.
-func buildInModule(t *testing.T, file string) {
+func buildInModule(t *testing.T, sourcePath string) {
 	t.Helper()
-	cmd := exec.Command("go", "build", "-o", filepath.Join(t.TempDir(), "app"), file)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("generated code does not compile: %v\n%s", err, out)
+	buildCmd := exec.Command("go", "build", "-o", filepath.Join(t.TempDir(), "app"), sourcePath)
+	if buildOutput, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("generated code does not compile: %v\n%s", err, buildOutput)
 	}
 }
 
-func checkPythonSyntax(t *testing.T, file string) {
+func checkPythonSyntax(t *testing.T, scriptPath string) {
 	t.Helper()
-	cmd := exec.Command("python3", "-c", "import ast,sys; ast.parse(open(sys.argv[1]).read())", file)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("generated Python is invalid: %v\n%s", err, out)
+	parseCmd := exec.Command("python3", "-c", "import ast,sys; ast.parse(open(sys.argv[1]).read())", scriptPath)
+	if parseOutput, err := parseCmd.CombinedOutput(); err != nil {
+		t.Fatalf("generated Python is invalid: %v\n%s", err, parseOutput)
 	}
 }
 
 func TestInitGeneratesWorkingProject(t *testing.T) {
-	project := filepath.Join(t.TempDir(), "demo")
-	rootCmd.SetArgs([]string{"init", project})
+	projectDir := filepath.Join(t.TempDir(), "demo")
+	rootCmd.SetArgs([]string{"init", projectDir})
 	if err := rootCmd.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string]string{
+	for relativePath, expectedPin := range map[string]string{
 		"go.mod":                         "require github.com/YuminosukeSato/pyproc v" + version,
 		"worker/python/requirements.txt": "pyproc-worker==" + version,
 	} {
-		data, err := os.ReadFile(filepath.Join(project, name))
+		manifest, err := os.ReadFile(filepath.Join(projectDir, relativePath))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains("\n"+string(data)+"\n", "\n"+want+"\n") {
-			t.Errorf("generated %s missing %q", name, want)
+		if !strings.Contains("\n"+string(manifest)+"\n", "\n"+expectedPin+"\n") {
+			t.Errorf("generated %s missing %q", relativePath, expectedPin)
 		}
 	}
-	for _, name := range []string{"Makefile", "README.md"} {
-		if _, err := os.Stat(filepath.Join(project, name)); err != nil {
-			t.Errorf("missing %s: %v", name, err)
+	for _, relativePath := range []string{"Makefile", "README.md"} {
+		if _, err := os.Stat(filepath.Join(projectDir, relativePath)); err != nil {
+			t.Errorf("missing %s: %v", relativePath, err)
 		}
 	}
-	buildInModule(t, filepath.Join(project, "cmd", "app", "main.go"))
-	checkPythonSyntax(t, filepath.Join(project, "worker", "python", "worker.py"))
+	buildInModule(t, filepath.Join(projectDir, "cmd", "app", "main.go"))
+	checkPythonSyntax(t, filepath.Join(projectDir, "worker", "python", "worker.py"))
 }
 
 func TestScaffoldGeneratesWorkingCode(t *testing.T) {
-	dir := t.TempDir()
-	for _, kind := range []string{"go", "python"} {
-		rootCmd.SetArgs([]string{"scaffold", kind, "--name", "demo", "--output", dir})
+	outputDir := t.TempDir()
+	for _, language := range []string{"go", "python"} {
+		rootCmd.SetArgs([]string{"scaffold", language, "--name", "demo", "--output", outputDir})
 		if err := rootCmd.Execute(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	buildInModule(t, filepath.Join(dir, "demo_client.go"))
-	checkPythonSyntax(t, filepath.Join(dir, "demo_worker.py"))
+	buildInModule(t, filepath.Join(outputDir, "demo_client.go"))
+	checkPythonSyntax(t, filepath.Join(outputDir, "demo_worker.py"))
 }

@@ -28,8 +28,8 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    script = Path(args.worker_script)
-    if not script.is_file():
+    worker_script = Path(args.worker_script)
+    if not worker_script.is_file():
         parser.error("worker_script must be a file")
     if args.socket_path is not None:
         os.environ["PYPROC_SOCKET_PATH"] = args.socket_path
@@ -38,7 +38,7 @@ def main() -> None:
     logging.getLogger().setLevel(args.log_level.upper())
 
     # Match `python worker.py` for sibling imports, argv and the main guard.
-    sys.path.insert(0, str(script.resolve().parent))
+    sys.path.insert(0, str(worker_script.resolve().parent))
     sys.argv = [args.worker_script]
     runpy.run_path(args.worker_script, run_name="__main__")
 
