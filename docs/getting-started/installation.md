@@ -51,7 +51,7 @@ go list -m github.com/YuminosukeSato/pyproc
 ## Python Installation
 
 !!! note "Choosing a worker version"
-    The index may contain an older worker. For the exact 0.2.0 source, use the [pinned installation in Quick Start](quick-start.md#python-side). Python 3.13 and later are outside this package's installation range.
+    The index may contain an older worker. For the exact 0.2.0 source, use the [pinned installation in Quick Start](quick-start.md#python-side). Worker 0.2.0 supports Python 3.9–3.12. The [1.0.0 candidate](../compatibility/upgrade.md) also covers Python 3.13–3.15.
 
 ### Option 1: pip (Simple)
 

@@ -16,6 +16,10 @@ See [GitHub Releases](https://github.com/YuminosukeSato/pyproc/releases) for the
 
 ## Version History
 
+### v1.0.0 milestone
+
+Evaluate the matched Go and Python 1.0.0 candidates with the [upgrade and rollback guide](../compatibility/upgrade.md). The milestone remains subject to the release criteria.
+
 ### v0.11.0 milestone
 
 Follow the [recovery drill](../guides/recovery.md) to observe capacity loss, recreate a managed pool and verify every new worker. The example covers controlled failures on a local host.

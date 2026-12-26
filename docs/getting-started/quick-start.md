@@ -10,7 +10,9 @@ Get pyproc running in **5 minutes** with this step-by-step guide.
 
 ## Prerequisites
 
-Before you begin, ensure you have:
+This example pins the v0.8.0 baseline. To evaluate worker 1.0.0 on Python 3.9–3.15, use the [upgrade guide](../compatibility/upgrade.md).
+
+Before you begin, ensure you have the following tools.
 
 - **Go 1.26+** installed
 - **Python 3.9–3.12** installed (Python 3.12 recommended)
@@ -23,7 +25,7 @@ Before you begin, ensure you have:
 Add pyproc to your Go project:
 
 ```bash
-go get github.com/YuminosukeSato/pyproc@latest
+go get github.com/YuminosukeSato/pyproc@v0.8.0
 ```
 
 ### Python Side

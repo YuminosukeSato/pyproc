@@ -178,7 +178,7 @@ That's it! No CGO, no microservices, no network complexity.
 |-----------|-------------|
 | **Operating System** | Linux, macOS (Unix Domain Sockets required) |
 | **Go Version** | 1.26+ |
-| **Python Version** | 3.9–3.12 for worker 0.2.0 |
+| **Python Version** | 3.9–3.12 for worker 0.2.0, 3.9–3.15 for the [1.0.0 candidate](compatibility/upgrade.md) |
 | **Architecture** | amd64, arm64 |
 
 ---
