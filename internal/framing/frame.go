@@ -72,32 +72,32 @@ func (f *Frame) Marshal() []byte {
 	return encodedFrame
 }
 
-// UnmarshalFrame deserializes a frame from bytes
-func UnmarshalFrame(data []byte) (*Frame, error) {
-	if len(data) < FrameHeaderSize {
-		return nil, fmt.Errorf("frame too short: %d bytes", len(data))
+// UnmarshalFrame decodes an enhanced frame, including its header.
+func UnmarshalFrame(encodedFrame []byte) (*Frame, error) {
+	if len(encodedFrame) < FrameHeaderSize {
+		return nil, fmt.Errorf("frame too short: %d bytes", len(encodedFrame))
 	}
 
 	// Check magic bytes
-	if data[0] != MagicByte1 || data[1] != MagicByte2 {
-		return nil, fmt.Errorf("invalid magic bytes: %02x%02x", data[0], data[1])
+	if encodedFrame[0] != MagicByte1 || encodedFrame[1] != MagicByte2 {
+		return nil, fmt.Errorf("invalid magic bytes: %02x%02x", encodedFrame[0], encodedFrame[1])
 	}
 
 	// Parse header
 	header := FrameHeader{
-		Magic:     [2]byte{data[0], data[1]},
-		Length:    binary.BigEndian.Uint32(data[2:6]),
-		RequestID: binary.BigEndian.Uint64(data[6:14]),
-		CRC32C:    binary.BigEndian.Uint32(data[14:18]),
+		Magic:     [2]byte{encodedFrame[0], encodedFrame[1]},
+		Length:    binary.BigEndian.Uint32(encodedFrame[2:6]),
+		RequestID: binary.BigEndian.Uint64(encodedFrame[6:14]),
+		CRC32C:    binary.BigEndian.Uint32(encodedFrame[14:18]),
 	}
 
 	// Validate length
-	if int(header.Length) != len(data) {
-		return nil, fmt.Errorf("frame length mismatch: header says %d, got %d", header.Length, len(data))
+	if int(header.Length) != len(encodedFrame) {
+		return nil, fmt.Errorf("frame length mismatch: header says %d, got %d", header.Length, len(encodedFrame))
 	}
 
 	// Extract payload (starting after the header)
-	payload := data[FrameHeaderSize:]
+	payload := encodedFrame[FrameHeaderSize:]
 
 	// Verify CRC32C
 	payloadChecksum := crc32.Checksum(payload, crc32cTable)

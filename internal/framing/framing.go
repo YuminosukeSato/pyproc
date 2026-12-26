@@ -9,62 +9,60 @@ import (
 )
 
 const (
-	// DefaultMaxFrameSize is the default maximum frame size (10MB)
+	// DefaultMaxFrameSize limits the payload to 10 MiB, excluding the prefix or enhanced header.
 	DefaultMaxFrameSize = 10 * 1024 * 1024
 )
 
 // Framer handles framing of messages over a stream
 type Framer struct {
-	stream         io.ReadWriter
-	maxPayloadSize int
+	stream          io.ReadWriter
+	maxPayloadBytes int
 	// Enhanced mode enables request ID and CRC32C
 	useEnhancedHeader bool
 }
 
-// NewFramer creates a new framer with default max frame size
-func NewFramer(rw io.ReadWriter) *Framer {
+// NewFramer uses the default payload limit.
+func NewFramer(stream io.ReadWriter) *Framer {
 	return &Framer{
-		stream:            rw,
-		maxPayloadSize:    DefaultMaxFrameSize,
+		stream:            stream,
+		maxPayloadBytes:   DefaultMaxFrameSize,
 		useEnhancedHeader: false,
 	}
 }
 
-// NewFramerWithMaxSize creates a new framer with specified max frame size
-func NewFramerWithMaxSize(rw io.ReadWriter, maxSize int) *Framer {
+// NewFramerWithMaxSize limits the payload to maxPayloadBytes per message.
+func NewFramerWithMaxSize(stream io.ReadWriter, maxPayloadBytes int) *Framer {
 	return &Framer{
-		stream:            rw,
-		maxPayloadSize:    maxSize,
+		stream:            stream,
+		maxPayloadBytes:   maxPayloadBytes,
 		useEnhancedHeader: false,
 	}
 }
 
 // NewEnhancedFramer creates a framer with request ID and CRC32C support
-func NewEnhancedFramer(rw io.ReadWriter) *Framer {
+func NewEnhancedFramer(stream io.ReadWriter) *Framer {
 	return &Framer{
-		stream:            rw,
-		maxPayloadSize:    DefaultMaxFrameSize,
+		stream:            stream,
+		maxPayloadBytes:   DefaultMaxFrameSize,
 		useEnhancedHeader: true,
 	}
 }
 
-// WriteMessage writes a framed message
-// Frame format: [4 bytes length (big-endian)] [message bytes]
-func (f *Framer) WriteMessage(data []byte) error {
-	if len(data) > f.maxPayloadSize {
-		return fmt.Errorf("message size %d exceeds max frame size %d", len(data), f.maxPayloadSize)
+// WriteMessage prefixes the payload with its byte count as a big-endian uint32.
+func (f *Framer) WriteMessage(payload []byte) error {
+	if len(payload) > f.maxPayloadBytes {
+		return fmt.Errorf("message size %d exceeds max frame size %d", len(payload), f.maxPayloadBytes)
 	}
 
 	// Write length header (4 bytes, big-endian)
 	lengthPrefix := make([]byte, 4)
-	binary.BigEndian.PutUint32(lengthPrefix, uint32(len(data)))
+	binary.BigEndian.PutUint32(lengthPrefix, uint32(len(payload)))
 
 	if _, err := f.stream.Write(lengthPrefix); err != nil {
 		return fmt.Errorf("failed to write frame length: %w", err)
 	}
 
-	// Write message data
-	if _, err := f.stream.Write(data); err != nil {
+	if _, err := f.stream.Write(payload); err != nil {
 		return fmt.Errorf("failed to write frame data: %w", err)
 	}
 
@@ -78,8 +76,8 @@ func (f *Framer) WriteFrame(frame *Frame) error {
 		return f.WriteMessage(frame.Payload)
 	}
 
-	if len(frame.Payload) > f.maxPayloadSize {
-		return fmt.Errorf("payload size %d exceeds max frame size %d", len(frame.Payload), f.maxPayloadSize)
+	if len(frame.Payload) > f.maxPayloadBytes {
+		return fmt.Errorf("payload size %d exceeds max frame size %d", len(frame.Payload), f.maxPayloadBytes)
 	}
 
 	// Marshal the entire frame
@@ -104,14 +102,13 @@ func (f *Framer) ReadMessage() ([]byte, error) {
 		return nil, fmt.Errorf("failed to read frame length: %w", err)
 	}
 
-	// Parse length
-	payloadSize := binary.BigEndian.Uint32(lengthPrefix)
-	if uint64(payloadSize) > uint64(f.maxPayloadSize) {
-		return nil, fmt.Errorf("frame size %d exceeds max frame size %d", payloadSize, f.maxPayloadSize)
+	// The simple prefix excludes its own four bytes.
+	payloadSizeBytes := binary.BigEndian.Uint32(lengthPrefix)
+	if uint64(payloadSizeBytes) > uint64(f.maxPayloadBytes) {
+		return nil, fmt.Errorf("frame size %d exceeds max frame size %d", payloadSizeBytes, f.maxPayloadBytes)
 	}
 
-	// Read message data
-	payload := make([]byte, payloadSize)
+	payload := make([]byte, payloadSizeBytes)
 	if _, err := io.ReadFull(f.stream, payload); err != nil {
 		return nil, fmt.Errorf("failed to read frame data: %w", err)
 	}
@@ -153,29 +150,29 @@ func (f *Framer) ReadFrame() (*Frame, error) {
 		return nil, fmt.Errorf("failed to read frame header: %w", err)
 	}
 
-	// Parse header fields
-	frameSize := binary.BigEndian.Uint32(remainingHeader[0:4])
-	if uint64(frameSize) > uint64(f.maxPayloadSize)+FrameHeaderSize {
-		return nil, fmt.Errorf("frame size %d exceeds max frame size %d", frameSize, f.maxPayloadSize)
+	// The enhanced length includes the entire header.
+	frameSizeBytes := binary.BigEndian.Uint32(remainingHeader[0:4])
+	if uint64(frameSizeBytes) > uint64(f.maxPayloadBytes)+FrameHeaderSize {
+		return nil, fmt.Errorf("frame size %d exceeds max frame size %d", frameSizeBytes, f.maxPayloadBytes)
 	}
-	if frameSize < FrameHeaderSize {
-		return nil, fmt.Errorf("frame size %d is smaller than the frame header", frameSize)
+	if frameSizeBytes < FrameHeaderSize {
+		return nil, fmt.Errorf("frame size %d is smaller than the frame header", frameSizeBytes)
 	}
 
 	// Read payload
-	payloadSize := int(frameSize) - FrameHeaderSize
-	payload := make([]byte, payloadSize)
-	if payloadSize > 0 {
+	payloadSizeBytes := int(frameSizeBytes) - FrameHeaderSize
+	payload := make([]byte, payloadSizeBytes)
+	if payloadSizeBytes > 0 {
 		if _, err := io.ReadFull(f.stream, payload); err != nil {
 			return nil, fmt.Errorf("failed to read frame payload: %w", err)
 		}
 	}
 
 	// Reconstruct complete frame data for unmarshaling
-	encodedFrame := make([]byte, frameSize)
+	encodedFrame := make([]byte, frameSizeBytes)
 	copy(encodedFrame[0:2], magicBytes)
 	copy(encodedFrame[2:FrameHeaderSize], remainingHeader)
-	if payloadSize > 0 {
+	if payloadSizeBytes > 0 {
 		copy(encodedFrame[FrameHeaderSize:], payload)
 	}
 

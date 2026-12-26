@@ -59,7 +59,7 @@ func TestEnhancedFrameTooLarge(t *testing.T) {
 	frame := NewFrame(1, []byte{1, 2, 3, 4})
 	stream := &bytes.Buffer{}
 	framer := NewEnhancedFramer(stream)
-	framer.maxPayloadSize = 2
+	framer.maxPayloadBytes = 2
 	if err := framer.WriteFrame(frame); err == nil {
 		t.Fatalf("expected error for oversized frame")
 	}
@@ -68,11 +68,11 @@ func TestEnhancedFrameTooLarge(t *testing.T) {
 func TestEnhancedFrameLengthExceedsMax(t *testing.T) {
 	stream := &bytes.Buffer{}
 	framer := NewEnhancedFramer(stream)
-	framer.maxPayloadSize = 2
+	framer.maxPayloadBytes = 2
 	frame := NewFrame(1, []byte{1, 2, 3, 4})
 	stream.Write(frame.Marshal())
 	reader := NewEnhancedFramer(bytes.NewBuffer(stream.Bytes()))
-	reader.maxPayloadSize = 2
+	reader.maxPayloadBytes = 2
 	if _, err := reader.ReadFrame(); err == nil {
 		t.Fatalf("expected frame size error")
 	}
