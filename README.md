@@ -345,7 +345,7 @@ For comprehensive observability documentation, see [docs/observability.md](docs/
 
 #### Go Application
 ```bash
-go get github.com/YuminosukeSato/pyproc@latest
+go get github.com/YuminosukeSato/pyproc@v0.8.0
 ```
 
 #### Python Worker

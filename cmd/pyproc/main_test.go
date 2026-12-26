@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -30,7 +31,19 @@ func TestInitGeneratesWorkingProject(t *testing.T) {
 	if err := rootCmd.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"go.mod", "Makefile", "README.md", "worker/python/requirements.txt"} {
+	for name, want := range map[string]string{
+		"go.mod":                         "require github.com/YuminosukeSato/pyproc v" + version,
+		"worker/python/requirements.txt": "pyproc-worker==" + version,
+	} {
+		data, err := os.ReadFile(filepath.Join(project, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains("\n"+string(data)+"\n", "\n"+want+"\n") {
+			t.Errorf("generated %s missing %q", name, want)
+		}
+	}
+	for _, name := range []string{"Makefile", "README.md"} {
 		if _, err := os.Stat(filepath.Join(project, name)); err != nil {
 			t.Errorf("missing %s: %v", name, err)
 		}
