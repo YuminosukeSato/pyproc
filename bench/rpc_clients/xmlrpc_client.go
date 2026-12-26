@@ -44,108 +44,108 @@ func (c *XMLRPCClient) Call(ctx context.Context, method string, args interface{}
 	}
 
 	// Create XML-RPC request
-	request, err := c.encodeRequest(method, args)
+	requestXML, err := c.encodeXMLRequest(method, args)
 	if err != nil {
 		return fmt.Errorf("failed to encode request: %w", err)
 	}
 
 	// Send HTTP POST request
-	req, err := http.NewRequestWithContext(ctx, "POST", "http://unix/RPC2", bytes.NewReader(request))
+	httpRequest, err := http.NewRequestWithContext(ctx, "POST", "http://unix/RPC2", bytes.NewReader(requestXML))
 	if err != nil {
 		return fmt.Errorf("failed to create HTTP request: %w", err)
 	}
-	req.Header.Set("Content-Type", "text/xml")
+	httpRequest.Header.Set("Content-Type", "text/xml")
 
 	c.mu.Lock()
-	resp, err := c.httpClient.Do(req)
+	httpResponse, err := c.httpClient.Do(httpRequest)
 	c.mu.Unlock()
 
 	if err != nil {
 		return fmt.Errorf("failed to send request: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() { _ = httpResponse.Body.Close() }()
 
 	// Read response
-	body, err := io.ReadAll(resp.Body)
+	responseXML, err := io.ReadAll(httpResponse.Body)
 	if err != nil {
 		return fmt.Errorf("failed to read response: %w", err)
 	}
 
 	// Decode XML-RPC response
-	return c.decodeResponse(body, reply)
+	return c.decodeXMLResponse(responseXML, reply)
 }
 
-// encodeRequest encodes method call to XML-RPC format
-func (c *XMLRPCClient) encodeRequest(method string, args interface{}) ([]byte, error) {
-	var buf bytes.Buffer
+// encodeXMLRequest encodes method call to XML-RPC format
+func (c *XMLRPCClient) encodeXMLRequest(method string, args interface{}) ([]byte, error) {
+	var xmlBuffer bytes.Buffer
 
 	// Write XML header
-	buf.WriteString(`<?xml version="1.0"?>`)
-	buf.WriteString(`<methodCall>`)
-	buf.WriteString(`<methodName>` + method + `</methodName>`)
-	buf.WriteString(`<params>`)
+	xmlBuffer.WriteString(`<?xml version="1.0"?>`)
+	xmlBuffer.WriteString(`<methodCall>`)
+	xmlBuffer.WriteString(`<methodName>` + method + `</methodName>`)
+	xmlBuffer.WriteString(`<params>`)
 
 	// Encode parameters
 	if args != nil {
-		buf.WriteString(`<param>`)
-		if err := c.encodeValue(&buf, args); err != nil {
+		xmlBuffer.WriteString(`<param>`)
+		if err := c.encodeXMLValue(&xmlBuffer, args); err != nil {
 			return nil, err
 		}
-		buf.WriteString(`</param>`)
+		xmlBuffer.WriteString(`</param>`)
 	}
 
-	buf.WriteString(`</params>`)
-	buf.WriteString(`</methodCall>`)
+	xmlBuffer.WriteString(`</params>`)
+	xmlBuffer.WriteString(`</methodCall>`)
 
-	return buf.Bytes(), nil
+	return xmlBuffer.Bytes(), nil
 }
 
-// encodeValue encodes a value to XML-RPC format
-func (c *XMLRPCClient) encodeValue(buf *bytes.Buffer, v interface{}) error {
-	buf.WriteString(`<value>`)
+// encodeXMLValue encodes a value to XML-RPC format
+func (c *XMLRPCClient) encodeXMLValue(xmlBuffer *bytes.Buffer, value interface{}) error {
+	xmlBuffer.WriteString(`<value>`)
 
-	switch val := v.(type) {
+	switch typedValue := value.(type) {
 	case int:
-		buf.WriteString(fmt.Sprintf(`<int>%d</int>`, val))
+		xmlBuffer.WriteString(fmt.Sprintf(`<int>%d</int>`, typedValue))
 	case string:
-		buf.WriteString(`<string>`)
-		_ = xml.EscapeText(buf, []byte(val))
-		buf.WriteString(`</string>`)
+		xmlBuffer.WriteString(`<string>`)
+		_ = xml.EscapeText(xmlBuffer, []byte(typedValue))
+		xmlBuffer.WriteString(`</string>`)
 	case map[string]interface{}:
-		buf.WriteString(`<struct>`)
-		for k, v := range val {
-			buf.WriteString(`<member>`)
-			buf.WriteString(`<name>` + k + `</name>`)
-			if err := c.encodeValue(buf, v); err != nil {
+		xmlBuffer.WriteString(`<struct>`)
+		for fieldName, fieldValue := range typedValue {
+			xmlBuffer.WriteString(`<member>`)
+			xmlBuffer.WriteString(`<name>` + fieldName + `</name>`)
+			if err := c.encodeXMLValue(xmlBuffer, fieldValue); err != nil {
 				return err
 			}
-			buf.WriteString(`</member>`)
+			xmlBuffer.WriteString(`</member>`)
 		}
-		buf.WriteString(`</struct>`)
+		xmlBuffer.WriteString(`</struct>`)
 	case []interface{}:
-		buf.WriteString(`<array><data>`)
-		for _, item := range val {
-			if err := c.encodeValue(buf, item); err != nil {
+		xmlBuffer.WriteString(`<array><data>`)
+		for _, element := range typedValue {
+			if err := c.encodeXMLValue(xmlBuffer, element); err != nil {
 				return err
 			}
 		}
-		buf.WriteString(`</data></array>`)
+		xmlBuffer.WriteString(`</data></array>`)
 	default:
 		// Simplified encoding for benchmark purposes
-		buf.WriteString(fmt.Sprintf(`<string>%v</string>`, val))
+		xmlBuffer.WriteString(fmt.Sprintf(`<string>%v</string>`, typedValue))
 	}
 
-	buf.WriteString(`</value>`)
+	xmlBuffer.WriteString(`</value>`)
 	return nil
 }
 
-// decodeResponse decodes XML-RPC response
-func (c *XMLRPCClient) decodeResponse(data []byte, reply interface{}) error {
+// decodeXMLResponse decodes XML-RPC response
+func (c *XMLRPCClient) decodeXMLResponse(responseXML []byte, reply interface{}) error {
 	// Simplified XML parsing for benchmark purposes
 	// In production, use proper XML-RPC library
 
 	// Check for fault
-	if bytes.Contains(data, []byte("<fault>")) {
+	if bytes.Contains(responseXML, []byte("<fault>")) {
 		return fmt.Errorf("XML-RPC fault in response")
 	}
 
@@ -153,8 +153,8 @@ func (c *XMLRPCClient) decodeResponse(data []byte, reply interface{}) error {
 	// In real implementation, properly parse XML structure
 	if reply != nil {
 		// For benchmark purposes, we'll just set a simple result
-		if m, ok := reply.(*map[string]interface{}); ok {
-			*m = map[string]interface{}{
+		if replyMap, ok := reply.(*map[string]interface{}); ok {
+			*replyMap = map[string]interface{}{
 				"result": "processed",
 			}
 		}
