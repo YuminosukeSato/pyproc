@@ -25,7 +25,7 @@ except ImportError:
     logger.debug("OpenTelemetry not installed, tracing disabled")
 
 
-def _package_version() -> str:
+def _worker_package_version() -> str:
     """Return the installed pyproc-worker version.
 
     Returns:
@@ -54,29 +54,29 @@ class TracingManager:
         self.tracer = None
 
         if self.enabled:
-            self._setup_tracing()
+            self._configure_tracer()
 
-    def _setup_tracing(self) -> None:
+    def _configure_tracer(self) -> None:
         """Set up OpenTelemetry tracing."""
         # Create a resource with service name
         resource = Resource.create(
             {
                 "service.name": self.service_name,
-                "service.version": _package_version(),
+                "service.version": _worker_package_version(),
                 "process.pid": os.getpid(),
             },
         )
 
         # Create and set the tracer provider
-        provider = TracerProvider(resource=resource)
+        tracer_provider = TracerProvider(resource=resource)
 
         # Add console exporter for development
         # In production, you'd add OTLP exporter or other backends
         if os.environ.get("PYPROC_TRACE_CONSOLE") == "true":
-            processor = BatchSpanProcessor(ConsoleSpanExporter())
-            provider.add_span_processor(processor)
+            console_processor = BatchSpanProcessor(ConsoleSpanExporter())
+            tracer_provider.add_span_processor(console_processor)
 
-        trace.set_tracer_provider(provider)
+        trace.set_tracer_provider(tracer_provider)
         self.tracer = trace.get_tracer(__name__)
         logger.info("OpenTelemetry tracing initialized for %s", self.service_name)
 
@@ -103,26 +103,26 @@ class TracingManager:
             return
 
         # Extract trace context from incoming request if provided
-        ctx = None
+        parent_context = None
         if context and "traceparent" in context:
             # Extract W3C trace context
-            carrier = {"traceparent": context["traceparent"]}
+            trace_headers = {"traceparent": context["traceparent"]}
             if "tracestate" in context:
-                carrier["tracestate"] = context["tracestate"]
-            ctx = extract(carrier)
+                trace_headers["tracestate"] = context["tracestate"]
+            parent_context = extract(trace_headers)
 
         # Start span with context
         with self.tracer.start_as_current_span(
             name,
-            context=ctx,
+            context=parent_context,
             attributes=attributes,
         ) as span:
             try:
                 yield span
-            except Exception as e:
+            except Exception as operation_error:
                 if span:
-                    span.set_status(Status(StatusCode.ERROR, str(e)))
-                    span.record_exception(e)
+                    span.set_status(Status(StatusCode.ERROR, str(operation_error)))
+                    span.record_exception(operation_error)
                 raise
 
     def inject_context(self, carrier: dict[str, Any]) -> None:
@@ -176,22 +176,22 @@ class WorkerTracing:
             A context manager for the request span
 
         """
-        method = request.get("method", "unknown")
-        req_id = request.get("id", 0)
+        method_name = request.get("method", "unknown")
+        request_id = request.get("id", 0)
 
         # Extract trace context from request headers
-        headers = request.get("headers", {})
+        request_headers = request.get("headers", {})
 
         attributes = {
-            "rpc.method": method,
-            "rpc.request_id": req_id,
+            "rpc.method": method_name,
+            "rpc.request_id": request_id,
             "worker.id": self.worker_id,
         }
 
         return self.manager.span(
-            f"pyproc.{method}",
+            f"pyproc.{method_name}",
             attributes=attributes,
-            context=headers,
+            context=request_headers,
         )
 
     def add_response_headers(self, response: dict[str, Any]) -> None:
@@ -202,20 +202,20 @@ class WorkerTracing:
 
         """
         if self.manager.enabled:
-            headers = response.setdefault("headers", {})
-            self.manager.inject_context(headers)
+            response_headers = response.setdefault("headers", {})
+            self.manager.inject_context(response_headers)
 
 
 # Global tracing instance (initialized lazily)
-_global_tracing: WorkerTracing | None = None
+_worker_tracing: WorkerTracing | None = None
 
 
 def get_tracing() -> WorkerTracing:
     """Get the global tracing instance."""
-    global _global_tracing
-    if _global_tracing is None:
-        _global_tracing = WorkerTracing()
-    return _global_tracing
+    global _worker_tracing
+    if _worker_tracing is None:
+        _worker_tracing = WorkerTracing()
+    return _worker_tracing
 
 
 def extract_trace_context(request: dict[str, Any]) -> Any | None:
@@ -231,11 +231,11 @@ def extract_trace_context(request: dict[str, Any]) -> Any | None:
     if not HAS_OTEL:
         return None
 
-    carrier = {
+    trace_headers = {
         "traceparent": request.get("traceparent", ""),
         "tracestate": request.get("tracestate", ""),
     }
-    return extract(carrier)
+    return extract(trace_headers)
 
 
 def trace_method(func):
@@ -250,8 +250,8 @@ def trace_method(func):
     """
 
     def wrapper(request: dict[str, Any]) -> dict[str, Any]:
-        tracing = get_tracing()
-        with tracing.trace_request({"method": func.__name__, **request}):
+        worker_tracing = get_tracing()
+        with worker_tracing.trace_request({"method": func.__name__, **request}):
             return func(request)
 
     wrapper.__name__ = func.__name__

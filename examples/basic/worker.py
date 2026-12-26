@@ -24,8 +24,8 @@ def predict(req):
     Returns:
         Dict with 'result' key
     """
-    value = req.get("value", 0)
-    return {"result": value * 2, "model": "simple-multiplier", "confidence": 0.99}
+    input_value = req.get("value", 0)
+    return {"result": input_value * 2, "model": "simple-multiplier", "confidence": 0.99}
 
 
 @expose
@@ -39,9 +39,9 @@ def process_batch(req):
     Returns:
         Dict with processed results
     """
-    values = req.get("values", [])
-    results = [v * 2 for v in values]
-    return {"results": results, "count": len(results), "sum": sum(results)}
+    input_values = req.get("values", [])
+    doubled_values = [value * 2 for value in input_values]
+    return {"results": doubled_values, "count": len(doubled_values), "sum": sum(doubled_values)}
 
 
 @expose
@@ -55,24 +55,24 @@ def transform_text(req):
     Returns:
         Dict with transformed text
     """
-    text = req.get("text", "")
+    original_text = req.get("text", "")
     operation = req.get("operation", "upper")
 
     if operation == "upper":
-        result = text.upper()
+        transformed_text = original_text.upper()
     elif operation == "lower":
-        result = text.lower()
+        transformed_text = original_text.lower()
     elif operation == "reverse":
-        result = text[::-1]
+        transformed_text = original_text[::-1]
     else:
-        result = text
+        transformed_text = original_text
 
     # Return with field names matching Go struct
-    word_count = len(text.split())
+    word_count = len(original_text.split())
     return {
-        "transformed_text": result,
+        "transformed_text": transformed_text,
         "word_count": word_count,
-        "original": text,
+        "original": original_text,
         "operation": operation,
     }
 
@@ -131,11 +131,11 @@ def slow_process(req):
     """
     import time
 
-    sleep_duration = req.get("sleep", 0.1)
-    time.sleep(sleep_duration)
+    sleep_seconds = req.get("sleep", 0.1)
+    time.sleep(sleep_seconds)
 
-    value = req.get("value", 0)
-    return {"result": value * 2, "duration": sleep_duration}
+    input_value = req.get("value", 0)
+    return {"result": input_value * 2, "duration": sleep_seconds}
 
 
 if __name__ == "__main__":

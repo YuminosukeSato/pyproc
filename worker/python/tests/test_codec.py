@@ -18,12 +18,12 @@ def test_json_codec() -> None:
     assert codec.name == "json-stdlib"
 
     # Test encoding and decoding
-    data = {"key": "value", "number": 42, "list": [1, 2, 3]}
-    encoded = codec.encode(data)
-    assert isinstance(encoded, bytes)
+    payload = {"key": "value", "number": 42, "list": [1, 2, 3]}
+    encoded_payload = codec.encode(payload)
+    assert isinstance(encoded_payload, bytes)
 
-    decoded = codec.decode(encoded)
-    assert decoded == data
+    decoded_payload = codec.decode(encoded_payload)
+    assert decoded_payload == payload
 
 
 def test_orjson_codec() -> None:
@@ -35,12 +35,12 @@ def test_orjson_codec() -> None:
     assert codec.name == "json-orjson"
 
     # Test encoding and decoding
-    data = {"key": "value", "number": 42, "list": [1, 2, 3]}
-    encoded = codec.encode(data)
-    assert isinstance(encoded, bytes)
+    payload = {"key": "value", "number": 42, "list": [1, 2, 3]}
+    encoded_payload = codec.encode(payload)
+    assert isinstance(encoded_payload, bytes)
 
-    decoded = codec.decode(encoded)
-    assert decoded == data
+    decoded_payload = codec.decode(encoded_payload)
+    assert decoded_payload == payload
 
 
 def test_get_codec_auto() -> None:
@@ -77,7 +77,7 @@ def test_get_codec_orjson() -> None:
 
 def test_codec_roundtrip() -> None:
     """Test that all codecs can roundtrip various data types."""
-    test_data = [
+    sample_payloads = [
         {"simple": "string"},
         {"number": 123.456},
         {"list": [1, 2, 3, 4, 5]},
@@ -86,16 +86,18 @@ def test_codec_roundtrip() -> None:
         {"special": "!@#$%^&*()"},
     ]
 
-    codecs_to_test = ["json"]
+    codec_types = ["json"]
     if HAS_ORJSON:
-        codecs_to_test.append("orjson")
+        codec_types.append("orjson")
 
-    for codec_type in codecs_to_test:
+    for codec_type in codec_types:
         codec = get_codec(codec_type)
-        for data in test_data:
-            encoded = codec.encode(data)
-            decoded = codec.decode(encoded)
-            assert decoded == data, f"Failed roundtrip for {codec_type} with data: {data}"
+        for payload in sample_payloads:
+            encoded_payload = codec.encode(payload)
+            decoded_payload = codec.decode(encoded_payload)
+            assert decoded_payload == payload, (
+                f"Failed roundtrip for {codec_type} with data: {payload}"
+            )
 
 
 def test_invalid_codec_type() -> None:
