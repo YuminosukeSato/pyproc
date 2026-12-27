@@ -76,6 +76,8 @@ type requestSample struct {
 	Status, RequestBytes, ResponseBytes int
 	Outcome                             string
 	Failure                             string `json:",omitempty"`
+	Stage                               string `json:",omitempty"`
+	ResponseID                          string `json:",omitempty"`
 	IntegrityError                      bool
 	Calls                               []modelTiming `json:",omitempty"`
 }
@@ -91,7 +93,11 @@ func (measurement *requestSample) classifyResponse(responseBody []byte, referenc
 		measurement.Outcome = "partial"
 		return
 	}
+	measurement.ResponseID = reply.ID
 	measurement.IntegrityError = reply.ID != measurement.ID
+	if measurement.IntegrityError {
+		measurement.Stage, measurement.Failure = "response", "id_mismatch"
+	}
 	for modelIndex, actual := range reply.Predictions {
 		if actual.Model == nil || *actual.Model != modelIndex || modelIndex >= modelCount || actual.CallNS <= 0 {
 			measurement.IntegrityError = true
@@ -136,12 +142,18 @@ func sendScheduledRequest(
 	defer cancel()
 	measurement.LatencyNS = int64(time.Second)
 	measurement.Outcome = "unsent"
+	measurement.Stage, measurement.Failure = "dispatch", "deadline"
 	requestBody, err := json.Marshal(inferenceRequest{measurement.ID, reference.Input})
 	if err != nil {
+		measurement.Failure = "encode_request"
 		return measurement
 	}
 	req, err := http.NewRequestWithContext(ctx, "POST", apiURL, bytes.NewReader(requestBody))
-	if err != nil || ctx.Err() != nil {
+	if err != nil {
+		measurement.Failure = "build_request"
+		return measurement
+	}
+	if ctx.Err() != nil {
 		return measurement
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -155,7 +167,7 @@ func sendScheduledRequest(
 	measurement.Outcome = "no_response"
 	resp, err := client.Do(req)
 	if err != nil {
-		measurement.Failure = "transport"
+		measurement.Stage, measurement.Failure = "response_headers", "transport"
 		if ctx.Err() != nil {
 			measurement.Failure = "deadline"
 		}
@@ -165,12 +177,13 @@ func sendScheduledRequest(
 	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	receivedAt := time.Now()
 	if err != nil || receivedAt.After(deadline) {
-		measurement.Failure = "incomplete_body"
+		measurement.Stage, measurement.Failure = "response_body", "incomplete_body"
 		if receivedAt.After(deadline) {
 			measurement.Failure = "deadline"
 		}
 		return measurement
 	}
+	measurement.Stage, measurement.Failure = "", ""
 	measurement.CompletedNS = receivedAt.UnixNano()
 	measurement.LatencyNS = receivedAt.Sub(scheduledAt).Nanoseconds()
 	measurement.ResponseBytes = len(responseBody)
@@ -223,7 +236,7 @@ func (stats *loadPhase) summarize() {
 	stats.SuccessMS = latencyPercentilesMS(stats.successLatenciesNS)
 	stats.DispatchLagMS = latencyPercentilesMS(stats.dispatchLagsNS)
 	stats.LowerBound = stats.Outcomes["unsent"]+stats.Outcomes["no_response"] > 0
-	stats.Invalid = stats.IntegrityErrors > 0 || stats.Sent == stats.Outcomes["no_response"] ||
+	stats.Invalid = stats.IntegrityErrors > 0 || stats.Outcomes["no_response"] > 0 ||
 		len(stats.latenciesNS) != stats.Planned || stats.Sent != stats.Planned ||
 		len(stats.DispatchLagMS) == 0 || stats.DispatchLagMS[2] > 2
 }
@@ -243,7 +256,7 @@ func parseLoadPlan(plan string) ([]loadPhase, error) {
 }
 
 func replayLoadPlan(
-	ctx context.Context, references []referenceCase, phases []loadPhase,
+	ctx, dispatchCtx context.Context, references []referenceCase, phases []loadPhase,
 	apiURL string, orderSeed uint64, modelCount int, measurements chan<- requestSample,
 ) {
 	var inFlight sync.WaitGroup
@@ -260,7 +273,7 @@ func replayLoadPlan(
 			if delay := time.Until(scheduledAt); delay > 0 {
 				time.Sleep(delay)
 			}
-			if ctx.Err() != nil {
+			if dispatchCtx.Err() != nil {
 				return
 			}
 			rowIndex := rowOrder[requestCount%len(rowOrder)]
@@ -321,14 +334,18 @@ func runLoadTest(args []string) (runErr error) {
 	measurements := make(chan requestSample, 1024)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go replayLoadPlan(ctx, references, slices.Clone(phases), *apiURL, *orderSeed, *modelCount, measurements)
+	// An integrity failure stops further dispatch. Keep recording every request
+	// already in flight unless the log writer itself has failed.
+	dispatchCtx, stopDispatch := context.WithCancel(ctx)
+	defer stopDispatch()
+	go replayLoadPlan(ctx, dispatchCtx, references, slices.Clone(phases), *apiURL, *orderSeed, *modelCount, measurements)
 	for measurement := range measurements {
 		phases[measurement.Phase].recordSample(measurement)
 		if err := logEncoder.Encode(measurement); err != nil {
 			return fmt.Errorf("write sample: %w", err)
 		}
 		if measurement.IntegrityError {
-			cancel()
+			stopDispatch()
 		}
 	}
 	if err := logBuffer.Flush(); err != nil {

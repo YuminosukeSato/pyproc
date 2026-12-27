@@ -22,3 +22,16 @@ python3 scripts/check_distribution.py 1.0.0 dist/pyproc_worker-1.0.0-py3-none-an
 Run [the existing rehearsal](../compatibility/upgrade.md) against its pinned source baseline. Its 0.2.0 wheel only proves source compatibility. For actual 0.1.0 installations, keep the old Go binary and environment together. Build an independent environment with the candidate wheel, test the new Go binary and worker together, drain old calls, then switch over. Keep the old environment intact for rollback. A worker lacking the binding entry point cannot handle the new API. Do not route function requests to it.
 
 Before a stable release, repeat the transition with the published 0.1.0 artifacts and a workload in flight. Reconcile accepted requests, completions, failures and unknown outcomes. Do not replay an unknown outcome automatically. Independently verify that a clean installation from both public registries can run the example and roll back to the recorded pair.
+
+## Performance and recovery evidence
+
+Keep every trial from [the inference comparison](../../bench/inference/README.md), including the original invalid run. Reconcile each trial separately and save the report outside the input directory.
+
+```bash
+go run ./bench/inference reconcile -dir /tmp/verify-P-A > /tmp/verify-P-A.reconciliation.json
+go test -race -count=1 ./bench/inference ./examples/recovery
+```
+
+Investigate every missing ID. An optional server trace in a separate diagnostic run can narrow the stage of a failure. It adds I/O and changes the timing. A clean rerun alone cannot establish why the earlier response was missing. Reconciliation checks completeness. Evaluate late responses, fallback and HTTP failures separately against the comparison criteria.
+
+Use dedicated 8 and 16 vCPU hosts, retain raw results and invalid attempts, and complete the six-hour workload. Exercise [recovery](recovery.md) and rollback while requests are arriving. Record disruption time and accepted, completed, failed and unresolved IDs. A pool recreated by the application only demonstrates that recovery procedure. Retain independent review of the security boundary and an operator rehearsal as separate gates.
