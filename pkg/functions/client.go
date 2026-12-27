@@ -180,8 +180,21 @@ func Open(ctx context.Context, opts Options, defs ...Definition) (*Client, error
 		}
 		return nil, fmt.Errorf("start function workers: %w", err)
 	}
+	if err := startupStatus(ctx, c.pool.Health().HealthyWorkers, opts.Workers); err != nil {
+		return nil, err
+	}
 	started = true
 	return c, nil
+}
+
+func startupStatus(ctx context.Context, healthy, expected int) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("worker startup: %w", err)
+	}
+	if healthy != expected {
+		return fmt.Errorf("worker startup: %d of %d workers are healthy", healthy, expected)
+	}
+	return nil
 }
 
 func (c *Client) registered(name, id string) bool { return c != nil && id != "" && c.ids[name] == id }

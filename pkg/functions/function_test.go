@@ -263,3 +263,17 @@ func TestRejectsPreviousReplyForSameBinding(t *testing.T) {
 		t.Fatal("unsafe retry")
 	}
 }
+
+func TestStartupRequiresLiveWorkers(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if !errors.Is(startupStatus(ctx, 1, 1), context.Canceled) {
+		t.Fatal("canceled startup accepted")
+	}
+	if startupStatus(t.Context(), 1, 2) == nil {
+		t.Fatal("accepted dead worker")
+	}
+	if err := startupStatus(t.Context(), 2, 2); err != nil {
+		t.Fatal(err)
+	}
+}

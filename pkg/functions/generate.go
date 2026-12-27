@@ -29,6 +29,15 @@ func Generate[I, O any](dst io.Writer, w Wrapper, f *Function[I, O]) error {
 			return errors.New("expected Go identifiers")
 		}
 	}
+	for _, name := range []string{w.Name, w.Binding, w.Input, w.Output} {
+		if name == "context" || name == "functions" {
+			return errors.New("name conflicts with a wrapper import")
+		}
+	}
+	switch w.Binding {
+	case "input", "caller", "ctx":
+		return errors.New("binding conflicts with a wrapper parameter")
+	}
 	if w.Name == w.Binding || f.ID() == "" {
 		return errors.New("invalid function binding")
 	}

@@ -356,6 +356,7 @@ def test_invalid_input_is_redacted(project: Path, source: str) -> None:
         "@wraps(call)\ndef call(x=False): return x",
         "import inspect\ndef call(x=False): return x\n"
         "call.__signature__ = inspect.signature(lambda x=1: x)",
+        "def call(x=False): return int(x)\ncall.__text_signature__ = '(x=1)'",
     ],
 )
 def test_reject_disguised_defaults(project: Path, source: str) -> None:

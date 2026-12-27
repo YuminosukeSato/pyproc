@@ -59,11 +59,16 @@ def _target(root: Path, name: str) -> Callable[..., Any]:
     return fn
 
 
+def _signature(fn: Callable[..., Any]) -> inspect.Signature:
+    """Inspect the real callable, rejecting advertised replacement signatures."""
+    if hasattr(fn, "__signature__") or hasattr(fn, "__text_signature__"):
+        raise RegistrationError("custom signatures are unsupported")
+    return inspect.signature(fn, follow_wrapped=False)
+
+
 def _bind(fn: Callable[..., Any], inputs: Schema, output: Schema) -> None:
     """Bind placeholders to detect missing, shifted and incompatible arguments."""
-    if hasattr(fn, "__signature__"):
-        raise RegistrationError("custom signatures are unsupported")
-    signature = inspect.signature(fn, follow_wrapped=False)
+    signature = _signature(fn)
     count = len(inputs["fields"]) if inputs["kind"] == "struct" else 1
     if count != len(signature.parameters):
         raise RegistrationError("each Python parameter needs a contract")
@@ -111,9 +116,7 @@ class _Function:
         args = []
         kwargs = {}
         parameters = (
-            inspect.signature(self.target, follow_wrapped=False).parameters
-            if len(value) != len(self.inputs["fields"])
-            else {}
+            _signature(self.target).parameters if len(value) != len(self.inputs["fields"]) else {}
         )
         gap = False
         for field in self.inputs["fields"]:

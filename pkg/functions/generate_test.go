@@ -74,3 +74,14 @@ func TestApplicationLayout(t *testing.T) {
 		t.Fatalf("missed nested app layout %s", layout)
 	}
 }
+
+func TestWrapperDeclarationsCannotShadowBinding(t *testing.T) {
+	f := mustNew[int64, int64](t, "counts.echo")
+	for _, binding := range []string{"input", "ctx", "caller", "context", "functions"} {
+		var dst bytes.Buffer
+		w := Wrapper{Package: "counts", Name: "Count", Input: "int64", Output: "int64", Binding: binding}
+		if err := Generate(&dst, w, f); err == nil || dst.Len() != 0 {
+			t.Errorf("generated shadowed binding %s", binding)
+		}
+	}
+}
