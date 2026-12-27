@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 import pytest
 
@@ -15,14 +15,14 @@ from pyproc_worker import functions
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-INT = {"kind": "int64"}
-TEXT = {"kind": "string"}
-FLAG = {"kind": "bool"}
-EMPTY = {"kind": "struct", "fields": []}
-NAME = "function_app.call"
-ID = "test-contract"
-SEQUENCE = 2**53 + 1
-VALUES = Path(__file__).resolve().parents[3] / "pkg/functions/testdata/values.json"
+INT: Final = {"kind": "int64"}
+TEXT: Final = {"kind": "string"}
+FLAG: Final = {"kind": "bool"}
+EMPTY: Final = {"kind": "struct", "fields": []}
+NAME: Final = "function_app.call"
+ID: Final = "test-contract"
+SEQUENCE: Final = 2**53 + 1
+VALUES: Final = Path(__file__).resolve().parents[3] / "pkg/functions/testdata/values.json"
 
 
 @pytest.fixture
@@ -363,3 +363,148 @@ def test_reject_disguised_defaults(project: Path, source: str) -> None:
     inputs = {"kind": "struct", "fields": [{"name": "x", "type": INT, "optional": True}]}
     with pytest.raises(functions.RegistrationError):
         functions.load_registry(manifest(project, source, inputs))
+
+
+def test_failed_import_restores_worker_state(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A broken application must not change the next worker's import path or methods."""
+    exposed = vars(pyproc_worker)["_exposed_functions"]
+    monkeypatch.setattr(pyproc_worker, "_exposed_functions", exposed.copy())
+    monkeypatch.setattr(functions, "_exposed_functions", vars(pyproc_worker)["_exposed_functions"])
+    active = vars(pyproc_worker)["_exposed_functions"]
+    previous_path = sys.path.copy()
+    previous_bytecode = sys.dont_write_bytecode
+    source = """from pyproc_worker import expose
+@expose
+def forbidden(x): return x
+raise ValueError("private value")
+"""
+    with pytest.raises(functions.RegistrationError, match="failed to load"):
+        functions.load_registry(manifest(project, source))
+    assert sys.path == previous_path
+    assert sys.dont_write_bytecode is previous_bytecode
+    assert active == exposed
+    assert vars(pyproc_worker)["_exposed_functions"] is active
+
+
+def test_registry_preserves_lazy_imports_and_state(project: Path) -> None:
+    path = manifest(
+        project,
+        "def call(x):\n    import local_rules\n    return local_rules.double(x)",
+    )
+    (project / "app/local_rules.py").write_text(
+        "from pyproc_worker import expose\n@expose\ndef double(x): return x * 2",
+        encoding="utf-8",
+    )
+    previous_path = sys.path.copy()
+    exposed = vars(pyproc_worker)["_exposed_functions"]
+    original = exposed.copy()
+    try:
+        registry = functions.load_registry(path)
+        assert sys.path == previous_path
+        assert registry.invoke(request("21"))["payload"] == "42"
+        assert sys.path == previous_path
+        assert exposed == original
+        assert not (project / "app/__pycache__").exists()
+    finally:
+        sys.modules.pop("local_rules", None)
+        exposed.clear()
+        exposed.update(original)
+
+
+def test_registries_do_not_share_contracts(project: Path) -> None:
+    integers = functions.load_registry(manifest(project))
+    path = manifest(project, inputs=TEXT, output=TEXT)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["functions"][0]["id"] = "text-contract"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    strings = functions.load_registry(path)
+    message = {**request('"42"'), "id": "text-contract"}
+    assert integers.invoke(request("42"))["payload"] == "42"
+    assert strings.invoke(message)["payload"] == '"42"'
+    assert integers.invoke(message)["error"]["stage"] == "contract"
+    assert strings.invoke(request("42"))["error"]["stage"] == "contract"
+    assert integers.invoke(request("42"))["payload"] == "42"
+
+
+def test_serve_restores_state_after_exceptions(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = manifest(project, "def call(x):\n    import broken_rule\n    return x")
+    (project / "app/broken_rule.py").write_text(
+        "from pyproc_worker import expose\n@expose\ndef other(x): return x\n"
+        "raise ValueError('secret')",
+        encoding="utf-8",
+    )
+    original_path = sys.path.copy()
+    previous_bytecode = sys.dont_write_bytecode
+    exposed = vars(pyproc_worker)["_exposed_functions"]
+    original = exposed.copy()
+
+    def run_worker(codec_type: str) -> None:
+        assert codec_type == "json"
+        assert exposed["pyproc_invoke"](request("1"))["error"]["stage"] == "execution"
+        assert set(exposed) == {"health", "pyproc_invoke"}
+        raise RuntimeError("stopped")
+
+    monkeypatch.setattr(functions, "run_worker", run_worker)
+    with pytest.raises(RuntimeError, match="stopped"):
+        functions.serve(path)
+    assert sys.path == original_path
+    assert sys.dont_write_bytecode is previous_bytecode
+    assert exposed == original
+
+
+def test_registry_takes_an_immutable_snapshot() -> None:
+    """The original Registry(bindings) constructor must not share its source dictionary."""
+    bindings: dict[str, Any] = {}
+    registry = functions.Registry(bindings)
+    bindings[NAME] = object()
+    assert registry.invoke(request("1"))["error"]["stage"] == "contract"
+    with pytest.raises(TypeError):
+        vars(registry)["_bindings"][NAME] = object()
+
+
+@pytest.mark.parametrize("key", ["name", "id", "extra"])
+def test_invalid_function_entries_are_rejected(project: Path, key: str) -> None:
+    path = manifest(project)
+    config = json.loads(path.read_text(encoding="utf-8"))
+    entry = config["functions"][0]
+    if key == "extra":
+        entry[key] = "unexpected"
+    else:
+        duplicate = {**entry, "name": "function_app.other", "id": "another-contract"}
+        duplicate[key] = entry[key]
+        config["functions"].append(duplicate)
+    path.write_text(json.dumps(config), encoding="utf-8")
+    with pytest.raises(functions.RegistrationError, match="invalid"):
+        functions.load_registry(path)
+
+
+def test_application_search_path_survives_registration(project: Path) -> None:
+    """An existing project may configure an extra import directory at startup."""
+    path = manifest(
+        project,
+        """import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).parent / "vendor"))
+
+def call(x):
+    import vendor_helper
+    return vendor_helper.increment(x)
+""",
+    )
+    vendor = project / "app/vendor"
+    vendor.mkdir()
+    (vendor / "vendor_helper.py").write_text("def increment(x): return x + 1", encoding="utf-8")
+    previous_path = sys.path.copy()
+    try:
+        registry = functions.load_registry(path)
+        assert sys.path == previous_path
+        assert registry.invoke(request("41"))["payload"] == "42"
+        assert sys.path == previous_path
+    finally:
+        sys.modules.pop("vendor_helper", None)

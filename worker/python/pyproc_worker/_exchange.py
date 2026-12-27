@@ -5,26 +5,32 @@ from __future__ import annotations
 import json
 import math
 import types
-from typing import Any, Union, get_args, get_origin
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
+from types import MappingProxyType
+from typing import Any, Final, Union, get_args, get_origin
 
-Schema = dict[str, Any]
-_LIMITS = {
-    f"{sign}int{bits}": (0, 2**bits - 1) if sign else (-(2 ** (bits - 1)), 2 ** (bits - 1) - 1)
-    for bits in (8, 16, 32, 64)
-    for sign in ("", "u")
-}
-_TYPES = {
-    "bool": bool,
-    "string": str,
-    "float64": float,
-    "array": list,
-    "list": list,
-    "map": dict,
-    "struct": dict,
-    **dict.fromkeys(_LIMITS, int),
-}
-_MAX_INT_CHARS = len(str(2**64 - 1))
-_FLAGS = {"optional", "nullable", "positional"}
+_LIMITS: Final = MappingProxyType(
+    {
+        f"{sign}int{bits}": (0, 2**bits - 1) if sign else (-(2 ** (bits - 1)), 2 ** (bits - 1) - 1)
+        for bits in (8, 16, 32, 64)
+        for sign in ("", "u")
+    },
+)
+_TYPES: Final = MappingProxyType(
+    {
+        "bool": bool,
+        "string": str,
+        "float64": float,
+        "array": list,
+        "list": list,
+        "map": dict,
+        "struct": dict,
+        **dict.fromkeys(_LIMITS, int),
+    },
+)
+_MAX_INT_CHARS: Final = len(str(2**64 - 1))
+_FLAGS: Final = frozenset({"optional", "nullable", "positional"})
 
 
 class MismatchError(ValueError):
@@ -32,12 +38,12 @@ class MismatchError(ValueError):
 
     def __init__(self, path: str, expected: str, actual: str) -> None:
         super().__init__(f"{path}: expected {expected}, got {actual}")
-        self.details = {"path": path, "expected": expected, "actual": actual}
+        self.details: Final = {"path": path, "expected": expected, "actual": actual}
 
 
 def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     """Detect duplicate names before a dictionary could discard them."""
-    obj = dict(pairs)
+    obj: Final = dict(pairs)
     if len(obj) != len(pairs):
         raise MismatchError("$", "unique keys", "duplicate key")
     return obj
@@ -55,77 +61,6 @@ def load_json(payload: str) -> Any:
     return json.loads(payload, object_pairs_hook=_unique, parse_int=_integer)
 
 
-def check_schema(schema: Schema) -> None:
-    """Reject malformed schemas at startup, including unsupported nested types."""
-    kind = schema["kind"]
-    if kind not in _TYPES:
-        raise ValueError("unsupported type")
-    keys = {"kind"}
-    if kind in {"map", "list", "array"}:
-        keys.add("elem")
-        check_schema(schema["elem"])
-    if kind == "array":
-        keys.add("length")
-        if type(schema["length"]) is not int or schema["length"] < 0:
-            raise ValueError("invalid array length")
-    if kind == "struct":
-        keys.add("fields")
-        _check_fields(schema["fields"])
-    if schema.keys() != keys:
-        raise ValueError("unexpected schema key")
-
-
-def _check_fields(fields: list[Schema]) -> None:
-    """Check field definitions, including nested schemas."""
-    if not isinstance(fields, list):
-        raise TypeError("invalid fields")
-    names: set[str] = set()
-    for field in fields:
-        name = field["name"]
-        if type(name) is not str or not name or name in names:
-            raise ValueError("invalid field name")
-        name.encode("utf-8")
-        names.add(name)
-        if field.keys() - {"name", "type"} - _FLAGS or any(
-            type(field.get(flag, False)) is not bool for flag in _FLAGS
-        ):
-            raise ValueError("invalid field flags")
-        check_schema(field["type"])
-
-
-def _compatible(hint: Any, schema: Schema, nullable: bool = False) -> bool:
-    """Compare available type hints to the schema, including container arguments."""
-    if hint is Any or hint is object:
-        return True
-    origin = get_origin(hint)
-    args = get_args(hint)
-    if origin in (Union, getattr(types, "UnionType", Union)):
-        return (not nullable or type(None) in args) and any(
-            _compatible(item, schema) for item in args
-        )
-    kind = schema["kind"]
-    if nullable or (origin or hint) is not _TYPES[kind]:
-        return False
-    if not args:
-        return True
-    if kind in {"list", "array"}:
-        return _compatible(args[0], schema["elem"])
-    if not _compatible(args[0], {"kind": "string"}):
-        return False
-    if kind == "map":
-        return _compatible(args[1], schema["elem"])
-    return all(
-        _compatible(args[1], field["type"], field.get("nullable", False))
-        for field in schema["fields"]
-    )
-
-
-def check_hint(hint: Any, schema: Schema, nullable: bool = False) -> None:
-    """Reject an incompatible type annotation before accepting any calls."""
-    if not _compatible(hint, schema, nullable):
-        raise TypeError("incompatible type annotation")
-
-
 def _actual(value: Any) -> str:
     """Keep application-defined class names out of errors."""
     if value is None:
@@ -136,51 +71,6 @@ def _actual(value: Any) -> str:
     return "unsupported"
 
 
-def check_field(field: Schema, value: Any, path: str) -> None:
-    """Validate a provided field or Python default, treating null separately."""
-    if value is not None or not field.get("nullable"):
-        check_value(field["type"], value, path)
-
-
-def _check_struct(schema: Schema, value: dict[str, Any], path: str) -> None:
-    """Check names without returning arbitrary application keys in error paths."""
-    if any(type(key) is not str for key in value):
-        raise MismatchError(path, "string keys", "non-string key")
-    seen = 0
-    for field in schema["fields"]:
-        name = field["name"]
-        if name in value:
-            check_field(field, value[name], f"{path}.{name}")
-            seen += 1
-        elif not field.get("optional"):
-            raise MismatchError(f"{path}.{name}", field["type"]["kind"], "missing")
-    if seen != len(value):
-        raise MismatchError(path, "declared fields", "unknown field")
-
-
-def check_value(schema: Schema, value: Any, path: str = "$") -> None:
-    """Validate an entire tree with exact built-in types and no conversion."""
-    kind = schema["kind"]
-    if type(value) is not _TYPES[kind]:
-        raise MismatchError(path, kind, _actual(value))
-    if kind in _LIMITS:
-        low, high = _LIMITS[kind]
-        if not low <= value <= high:
-            raise MismatchError(path, kind, "out of range")
-    elif kind == "float64" and not math.isfinite(value):
-        raise MismatchError(path, kind, "non-finite")
-    elif kind == "string":
-        _check_text(value, path)
-    elif kind in {"array", "list"}:
-        _check_list(schema, value, path)
-    elif kind == "map":
-        for key, item in value.items():
-            check_value({"kind": "string"}, key, f"{path}.*")
-            check_value(schema["elem"], item, f"{path}.*")
-    elif kind == "struct":
-        _check_struct(schema, value, path)
-
-
 def _check_text(value: str, path: str) -> None:
     """Reject unmatched surrogates from JSON escapes or Python code."""
     try:
@@ -189,9 +79,169 @@ def _check_text(value: str, path: str) -> None:
         raise MismatchError(path, "string", "invalid Unicode") from None
 
 
-def _check_list(schema: Schema, value: list[Any], path: str) -> None:
-    """Enforce array length without coercing tuples to lists."""
-    if schema["kind"] == "array" and len(value) != schema["length"]:
-        raise MismatchError(path, "array", "wrong length")
-    for index, item in enumerate(value):
-        check_value(schema["elem"], item, f"{path}[{index}]")
+@dataclass(frozen=True)
+class Field:
+    """A declared struct member, including its Python argument rules."""
+
+    name: str
+    schema: Schema
+    optional: bool = False
+    nullable: bool = False
+    positional: bool = False
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> Field:
+        """Parse one field, rejecting unknown flags and non-boolean values."""
+        name: Final = raw["name"]
+        if type(name) is not str or not name:
+            raise ValueError("invalid field name")
+        name.encode("utf-8")
+        if raw.keys() - {"name", "type"} - _FLAGS or any(
+            type(raw.get(flag, False)) is not bool for flag in _FLAGS
+        ):
+            raise ValueError("invalid field flags")
+        return cls(
+            name=name,
+            schema=Schema.from_dict(raw["type"]),
+            optional=raw.get("optional", False),
+            nullable=raw.get("nullable", False),
+            positional=raw.get("positional", False),
+        )
+
+    def validate(self, value: Any, path: str) -> None:
+        """Validate a supplied value or Python default independently of omission."""
+        if value is not None or not self.nullable:
+            self.schema.validate(value, path)
+
+
+@dataclass(frozen=True)
+class Schema:
+    """An immutable Go exchange type shared by registration and dispatch."""
+
+    kind: str
+    elem: Schema | None = None
+    length: int | None = None
+    fields: tuple[Field, ...] = ()
+    _field_names: frozenset[str] = dataclass_field(init=False, default=frozenset(), repr=False)
+
+    def __post_init__(self) -> None:
+        """Index field names once so every request uses the same immutable allowlist."""
+        if self.kind == "struct":
+            names: Final = frozenset(field.name for field in self.fields)
+            if len(names) != len(self.fields):
+                raise ValueError("invalid field name")
+            object.__setattr__(self, "_field_names", names)
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> Schema:
+        """Parse and validate a complete manifest type before accepting calls.
+
+        Args:
+            raw: A Go schema decoded from JSON.
+
+        Returns:
+            A schema independent of the mutable manifest.
+
+        """
+        kind: Final = raw["kind"]
+        if kind not in _TYPES:
+            raise ValueError("unsupported type")
+        keys: Final = raw.keys()
+        if kind == "struct" and keys == {"kind", "fields"}:
+            if not isinstance(raw["fields"], list):
+                raise TypeError("invalid fields")
+            return cls(kind, fields=tuple(Field.from_dict(field) for field in raw["fields"]))
+        if kind == "array" and keys == {"kind", "length", "elem"}:
+            length: Final = raw["length"]
+            if type(length) is not int or length < 0:
+                raise ValueError("invalid array length")
+            return cls(kind, elem=cls.from_dict(raw["elem"]), length=length)
+        if kind in {"list", "map"} and keys == {"kind", "elem"}:
+            return cls(kind, elem=cls.from_dict(raw["elem"]))
+        if kind not in {"struct", "array", "list", "map"} and keys == {"kind"}:
+            return cls(kind)
+        raise ValueError("unexpected schema key")
+
+    def check_hint(self, hint: Any, nullable: bool = False) -> None:
+        """Reject an incompatible type annotation before accepting any calls."""
+        if not self.accepts_hint(hint, nullable):
+            raise TypeError("incompatible type annotation")
+
+    def accepts_hint(self, hint: Any, nullable: bool = False) -> bool:
+        """Compare available type hints, including union and container arguments."""
+        if hint is Any or hint is object:
+            return True
+        origin: Final = get_origin(hint)
+        args: Final = get_args(hint)
+        if origin in (Union, getattr(types, "UnionType", Union)):
+            return (not nullable or type(None) in args) and any(
+                self.accepts_hint(item) for item in args
+            )
+        if nullable or (origin or hint) is not _TYPES[self.kind]:
+            return False
+        if not args:
+            return True
+        if self.kind in {"list", "array"}:
+            return self.elem is not None and self.elem.accepts_hint(args[0])
+        if not _STRING.accepts_hint(args[0]):
+            return False
+        if self.kind == "map":
+            return self.elem is not None and self.elem.accepts_hint(args[1])
+        return all(field.schema.accepts_hint(args[1], field.nullable) for field in self.fields)
+
+    def validate(self, value: Any, path: str = "$") -> None:
+        """Validate an entire tree with exact built-in types and no conversion.
+
+        Args:
+            value: A JSON value, Python default or function result.
+            path: A schema path containing no application-supplied keys.
+
+        Raises:
+            MismatchError: The value violates the exchange contract.
+
+        """
+        kind: Final = self.kind
+        if type(value) is not _TYPES[kind]:
+            raise MismatchError(path, kind, _actual(value))
+        if kind in _LIMITS:
+            bounds: Final = _LIMITS[kind]
+            if not bounds[0] <= value <= bounds[1]:
+                raise MismatchError(path, kind, "out of range")
+        elif kind == "float64" and not math.isfinite(value):
+            raise MismatchError(path, kind, "non-finite")
+        elif kind == "string":
+            _check_text(value, path)
+        elif kind == "struct":
+            self._validate_struct(value, path)
+        elif kind in {"map", "array", "list"}:
+            self._validate_items(value, path)
+
+    def _validate_items(self, value: list[Any] | dict[str, Any], path: str) -> None:
+        """Validate map keys and collection elements without leaking dynamic keys."""
+        if self.elem is None:
+            raise ValueError("missing element schema")
+        if isinstance(value, dict):
+            item_path: Final = f"{path}.*"
+            for key, item in value.items():
+                _STRING.validate(key, item_path)
+                self.elem.validate(item, item_path)
+            return
+        if self.length is not None and len(value) != self.length:
+            raise MismatchError(path, "array", "wrong length")
+        for index, item in enumerate(value):
+            self.elem.validate(item, f"{path}[{index}]")
+
+    def _validate_struct(self, value: dict[str, Any], path: str) -> None:
+        """Check names without returning arbitrary application keys in error paths."""
+        if any(type(key) is not str for key in value):
+            raise MismatchError(path, "string keys", "non-string key")
+        for field in self.fields:
+            if field.name in value:
+                field.validate(value[field.name], f"{path}.{field.name}")
+            elif not field.optional:
+                raise MismatchError(f"{path}.{field.name}", field.schema.kind, "missing")
+        if not self._field_names.issuperset(value):
+            raise MismatchError(path, "declared fields", "unknown field")
+
+
+_STRING: Final = Schema("string")
