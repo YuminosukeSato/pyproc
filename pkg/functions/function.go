@@ -170,6 +170,9 @@ func (f *Function[In, Out]) Call(ctx context.Context, c Caller, in In) (Out, err
 		return fail("input", "active context", err.Error(), err)
 	}
 	data, err := f.encode(in)
+	if errors.Is(err, errConversion) {
+		return fail("to_python", typeName[In]()+" convertible to "+spec.Input.Kind, "conversion rejected", nil)
+	}
 	if err != nil {
 		return fail("input", "valid input", "invalid", err)
 	}
@@ -193,6 +196,9 @@ func (f *Function[In, Out]) Call(ctx context.Context, c Caller, in In) (Out, err
 		}
 	}
 	result, err := f.decode([]byte(res.Payload))
+	if errors.Is(err, errConversion) {
+		return fail("from_python", spec.Output.Kind+" convertible to "+typeName[Out](), "conversion rejected", nil)
+	}
 	if err != nil {
 		return fail("output", "valid output", "invalid", err)
 	}
