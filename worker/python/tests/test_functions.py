@@ -21,6 +21,7 @@ FLAG = {"kind": "bool"}
 EMPTY = {"kind": "struct", "fields": []}
 NAME = "function_app.call"
 ID = "test-contract"
+SEQUENCE = 2**53 + 1
 VALUES = Path(__file__).resolve().parents[3] / "pkg/functions/testdata/values.json"
 
 
@@ -50,7 +51,7 @@ def manifest(
 
 
 def request(payload: str) -> dict[str, Any]:
-    return {"name": NAME, "id": ID, "payload": payload}
+    return {"name": NAME, "id": ID, "request_id": SEQUENCE, "payload": payload}
 
 
 @pytest.mark.parametrize("case", json.loads(VALUES.read_text(encoding="utf-8")))
@@ -62,6 +63,7 @@ def test_exchange_values(project: Path, case: dict[str, Any]) -> None:
     payload = "[" + case["payload"] + "]"
     reply = registry.invoke(request(payload))
     assert reply["id"] == ID
+    assert reply["request_id"] == SEQUENCE
     assert vars(sys.modules["function_app"])["calls"] == int(case["valid"])
     if case["valid"]:
         assert json.loads(reply["payload"]) == json.loads(payload)
@@ -205,12 +207,23 @@ def test_import_once_only_allowlisted_calls(project: Path) -> None:
     path = manifest(project, source)
     registry = functions.load_registry(path)
     assert list((project / "app").iterdir()) == [project / "app/function_app.py"]
-    for patch in ({"id": "stale"}, {"name": "os.getenv"}, {"extra": 0}, {"name": []}):
+    for patch in (
+        {"request_id": True},
+        {"request_id": -1},
+        {"id": "stale"},
+        {"name": "os.getenv"},
+        {"extra": 0},
+        {"name": []},
+    ):
         reply = registry.invoke({**request("1"), **patch})
         assert reply["error"]["stage"] == "contract"
     assert vars(sys.modules["function_app"])["calls"] == 0
     vars(sys.modules["function_app"])["call"] = None
-    assert registry.invoke(request("2")) == {"id": ID, "payload": "2"}
+    assert registry.invoke(request("2")) == {
+        "id": ID,
+        "request_id": SEQUENCE,
+        "payload": "2",
+    }
     assert vars(sys.modules["function_app"])["calls"] == 1
 
 
@@ -254,6 +267,7 @@ def test_nested_error_path(project: Path) -> None:
     registry = functions.load_registry(manifest(project, source, EMPTY, output))
     assert registry.invoke(request("{}")) == {
         "id": ID,
+        "request_id": SEQUENCE,
         "error": {
             "stage": "output",
             "path": "$.items[2].count",
@@ -274,7 +288,11 @@ def test_serve_exposes_only_dispatcher_and_health(
     def run_worker(codec_type: str) -> None:
         assert codec_type == "json"
         assert set(exposed) == {"health", "pyproc_invoke"}
-        assert exposed["pyproc_invoke"](request("1")) == {"id": ID, "payload": "1"}
+        assert exposed["pyproc_invoke"](request("1")) == {
+            "id": ID,
+            "request_id": SEQUENCE,
+            "payload": "1",
+        }
 
     monkeypatch.setattr(functions, "run_worker", run_worker)
     functions.serve(path)
@@ -329,3 +347,18 @@ def test_invalid_input_is_redacted(project: Path, source: str) -> None:
     reply = registry.invoke(request(source))
     assert reply["error"]["stage"] == "input"
     assert "payload" not in reply
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from functools import wraps\ndef call(x=1): return x\n"
+        "@wraps(call)\ndef call(x=False): return x",
+        "import inspect\ndef call(x=False): return x\n"
+        "call.__signature__ = inspect.signature(lambda x=1: x)",
+    ],
+)
+def test_reject_disguised_defaults(project: Path, source: str) -> None:
+    inputs = {"kind": "struct", "fields": [{"name": "x", "type": INT, "optional": True}]}
+    with pytest.raises(functions.RegistrationError):
+        functions.load_registry(manifest(project, source, inputs))

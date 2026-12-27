@@ -18,6 +18,7 @@ type Definition interface{ definition() descriptor }
 
 // Caller is a managed function runtime. Calls always use its registered contracts.
 type Caller interface {
+	registered(string, string) bool
 	invoke(context.Context, request) (reply, error)
 }
 
@@ -29,15 +30,17 @@ type descriptor struct {
 }
 
 type request struct {
-	Name    string `json:"name"`
-	ID      string `json:"id"`
-	Payload string `json:"payload"`
+	RequestID uint64 `json:"request_id"`
+	Name      string `json:"name"`
+	ID        string `json:"id"`
+	Payload   string `json:"payload"`
 }
 
 type reply struct {
-	ID      string `json:"id"`
-	Payload string `json:"payload"`
-	Error   *struct {
+	RequestID uint64 `json:"request_id"`
+	ID        string `json:"id"`
+	Payload   string `json:"payload"`
+	Error     *struct {
 		Stage string `json:"stage"`
 		ValueError
 	} `json:"error"`
@@ -166,6 +169,9 @@ func (f *Function[In, Out]) Call(ctx context.Context, c Caller, in In) (Out, err
 	if spec.ID == "" || c == nil {
 		return fail("contract", "initialized binding and caller", "missing", nil)
 	}
+	if !c.registered(spec.Name, spec.ID) {
+		return fail("contract", "registered function", "unregistered", nil)
+	}
 	if err := ctx.Err(); err != nil {
 		return fail("input", "active context", err.Error(), err)
 	}
@@ -176,14 +182,14 @@ func (f *Function[In, Out]) Call(ctx context.Context, c Caller, in In) (Out, err
 	if err != nil {
 		return fail("input", "valid input", "invalid", err)
 	}
-	res, err := c.invoke(ctx, request{Name: spec.Name, ID: spec.ID, Payload: string(data)})
+	res, err := c.invoke(ctx, request{RequestID: failure.RequestID, Name: spec.Name, ID: spec.ID, Payload: string(data)})
 	if errors.Is(err, errUnregistered) {
 		return fail("contract", "registered function", "unregistered", nil)
 	}
 	if err != nil {
 		return fail("transport", "response", "unavailable", err)
 	}
-	if res.ID != spec.ID {
+	if res.ID != spec.ID || res.RequestID != failure.RequestID {
 		failure.uncertain = true
 		return fail("contract", "matching response ID", "mismatch", nil)
 	}

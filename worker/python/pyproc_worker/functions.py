@@ -61,7 +61,9 @@ def _target(root: Path, name: str) -> Callable[..., Any]:
 
 def _bind(fn: Callable[..., Any], inputs: Schema, output: Schema) -> None:
     """Bind placeholders to detect missing, shifted and incompatible arguments."""
-    signature = inspect.signature(fn)
+    if hasattr(fn, "__signature__"):
+        raise RegistrationError("custom signatures are unsupported")
+    signature = inspect.signature(fn, follow_wrapped=False)
     count = len(inputs["fields"]) if inputs["kind"] == "struct" else 1
     if count != len(signature.parameters):
         raise RegistrationError("each Python parameter needs a contract")
@@ -109,7 +111,7 @@ class _Function:
         args = []
         kwargs = {}
         parameters = (
-            inspect.signature(self.target).parameters
+            inspect.signature(self.target, follow_wrapped=False).parameters
             if len(value) != len(self.inputs["fields"])
             else {}
         )
@@ -144,17 +146,26 @@ class Registry:
         """Validate one call and report which side of dispatch failed.
 
         Args:
-            body: The method name, contract ID and strict JSON payload.
+            body: The method name, contract ID, request ID and strict JSON payload.
 
         Returns:
             The registered ID with either JSON result text or a sanitized failure.
 
         """
-        name = body.get("name") if isinstance(body, dict) else None
+        sequence = body.get("request_id") if isinstance(body, dict) else None
+        if type(sequence) is not int or not 0 < sequence < 2**64:
+            return {
+                "request_id": 0,
+                **_failure("", "contract", MismatchError("$", "request ID", "invalid")),
+            }
+        return {"request_id": sequence, **self._dispatch(body)}
+
+    def _dispatch(self, body: dict[str, Any]) -> dict[str, Any]:
+        name = body.get("name")
         fn = self._bindings.get(name) if type(name) is str else None
         if (
             fn is None
-            or body.keys() != {"name", "id", "payload"}
+            or body.keys() != {"name", "id", "payload", "request_id"}
             or body["id"] != fn.identity
             or type(body["payload"]) is not str
         ):

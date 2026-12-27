@@ -24,6 +24,9 @@ var errConversion = errors.New("converter rejected value")
 
 func converterFor[A, B any](convert Converter[A, B]) (Converter[A, B], error) {
 	if convert != nil {
+		if reflect.TypeFor[A]() == reflect.TypeFor[B]() {
+			return nil, errors.New("identical types require no converter")
+		}
 		return convert, nil
 	}
 	if reflect.TypeFor[A]() != reflect.TypeFor[B]() {

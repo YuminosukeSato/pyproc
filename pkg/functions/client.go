@@ -99,6 +99,11 @@ def reject(reason):
     raise SystemExit(1)
 
 try:
+    if runtime:
+        from importlib.util import find_spec
+        spec = find_spec("pyproc_worker")
+        if not spec or not spec.origin or not Path(spec.origin).resolve().is_relative_to(Path(runtime).resolve()):
+            reject("matching pyproc-worker required in selected runtime")
     from pyproc_worker.functions import RegistrationError, serve
 except Exception:
     reject("matching pyproc-worker required")
@@ -179,9 +184,11 @@ func Open(ctx context.Context, opts Options, defs ...Definition) (*Client, error
 	return c, nil
 }
 
+func (c *Client) registered(name, id string) bool { return c != nil && id != "" && c.ids[name] == id }
+
 func (c *Client) invoke(ctx context.Context, r request) (reply, error) {
 	var out reply
-	if c == nil || c.ids[r.Name] != r.ID {
+	if !c.registered(r.Name, r.ID) {
 		return out, errUnregistered
 	}
 	if err := ctx.Err(); err != nil {

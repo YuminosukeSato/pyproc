@@ -43,7 +43,7 @@ func TestAdaptStages(t *testing.T) {
 		if r.Payload != `"42"` {
 			t.Fatalf("payload %s", r.Payload)
 		}
-		return reply{ID: r.ID, Payload: response}, nil
+		return reply{RequestID: r.RequestID, ID: r.ID, Payload: response}, nil
 	})
 	_, err = f.Call(t.Context(), c, -1)
 	if stageError(t, err, "to_python").MayHaveExecuted() || calls != 0 {
@@ -92,7 +92,7 @@ func TestAdaptValidation(t *testing.T) {
 		if r.Payload != "42" {
 			t.Fatalf("unexpected identity %s", r.Payload)
 		}
-		return reply{r.ID, `"42"`, nil}, nil
+		return reply{RequestID: r.RequestID, ID: r.ID, Payload: `"42"`}, nil
 	}), 42)
 	if err != nil || got != 42 {
 		t.Fatalf("%d %v", got, err)
@@ -137,4 +137,23 @@ func FuzzCountRoundTrip(f *testing.F) {
 			t.Fatal("lossy conversion")
 		}
 	})
+}
+
+func TestAdaptPreflight(t *testing.T) {
+	f, err := Adapt("counts.echo", countAdapter())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.Call(t.Context(), &Client{}, -1)
+	_ = stageError(t, err, "contract")
+}
+
+func TestAdaptSameTypes(t *testing.T) {
+	_, err := Adapt("counts.echo", Adapter[int64, int64, string, int64]{
+		ToPython:   func(n int64) (int64, error) { return n + 1, nil },
+		FromPython: parseCount, Version: "1",
+	})
+	if err == nil {
+		t.Fatal("same type must use identity")
+	}
 }

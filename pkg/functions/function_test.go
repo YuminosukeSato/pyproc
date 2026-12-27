@@ -75,6 +75,8 @@ func stageError(t *testing.T, err error, stage string) *CallError {
 
 type fakeCaller func(context.Context, request) (reply, error)
 
+func (fakeCaller) registered(string, string) bool { return true }
+
 func (call fakeCaller) invoke(ctx context.Context, r request) (reply, error) { return call(ctx, r) }
 
 func TestInvalidDefinition(t *testing.T) {
@@ -118,7 +120,7 @@ func TestCallRejectsMismatchAndCancellation(t *testing.T) {
 		t.Fatal("unexpected retry")
 	}
 	_, err = f.Call(t.Context(), fakeCaller(func(_ context.Context, r request) (reply, error) {
-		return reply{ID: r.ID, Payload: "true"}, nil
+		return reply{RequestID: r.RequestID, ID: r.ID, Payload: "true"}, nil
 	}), 1)
 	_ = stageError(t, err, "output")
 }
@@ -225,13 +227,39 @@ func TestBootstrapRejectsOldWorkerAndBadSignature(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := mustNew[struct{}, int64](t, "pricing.calculate")
-	for _, runtime := range []string{worker, ""} {
+	for _, runtime := range []string{worker, t.TempDir(), ""} {
 		_, err := Open(t.Context(), Options{Root: root, Runtime: runtime}, f)
+		if runtime != "" && (err == nil || !strings.Contains(err.Error(), "matching pyproc-worker")) {
+			t.Fatalf("wrong runtime accepted %v", err)
+		}
 		if err == nil || !strings.Contains(err.Error(), "registration") {
 			t.Fatalf("wrong registration result %v", err)
 		}
 		if files, err := os.ReadDir(tmp); err != nil || len(files) != 0 {
 			t.Fatalf("left temporary files %v %v", files, err)
 		}
+	}
+}
+
+func TestRejectsPreviousReplyForSameBinding(t *testing.T) {
+	f := mustNew[int64, int64](t, "counts.echo")
+	var previous reply
+	c := fakeCaller(func(_ context.Context, r request) (reply, error) {
+		if previous.ID == "" {
+			data, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = json.Unmarshal(data, &previous); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return previous, nil
+	})
+	if n, err := f.Call(t.Context(), c, 1); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if _, err := f.Call(t.Context(), c, 2); !stageError(t, err, "contract").MayHaveExecuted() {
+		t.Fatal("unsafe retry")
 	}
 }
