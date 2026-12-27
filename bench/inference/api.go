@@ -104,7 +104,44 @@ func rankProducts(productIDs []int, predictions []prediction) []int {
 
 type predictFunc func(context.Context, predictionRequest, *prediction) error
 
+// traceLog serializes concurrent events without recording inputs or model output.
+type traceLog struct {
+	mu      sync.Mutex
+	encoder *json.Encoder
+	err     error
+}
+
+func (trace *traceLog) record(id, stage string, model *int, failure string) {
+	if trace == nil {
+		return
+	}
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	if trace.err == nil {
+		trace.err = trace.encoder.Encode(struct {
+			ID, Stage string
+			TimeNS    int64
+			Model     *int   `json:",omitempty"`
+			Failure   string `json:",omitempty"`
+		}{id, stage, time.Now().UnixNano(), model, failure})
+	}
+}
+
+func callFailure(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	default:
+		return "call_error"
+	}
+}
+
 type inferenceHandler struct {
+	trace          *traceLog
 	predict        predictFunc
 	modelVersion   string
 	modelCount     int
@@ -129,14 +166,17 @@ func (handler inferenceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		http.Error(w, "invalid input", http.StatusBadRequest)
 		return
 	}
+	handler.trace.record(inferenceReq.ID, "accepted", nil, "")
 	predictions := make([]prediction, handler.modelCount)
 	modelErrors := make([]error, handler.modelCount)
 	var modelCalls sync.WaitGroup
 	for modelIndex := range handler.modelCount {
 		modelCalls.Go(func() {
+			handler.trace.record(inferenceReq.ID, "model_start", &modelIndex, "")
 			callStart := time.Now()
 			modelErrors[modelIndex] = handler.predict(ctx, predictionRequest{inferenceReq, modelIndex}, &predictions[modelIndex])
 			predictions[modelIndex].CallNS = time.Since(callStart).Nanoseconds()
+			handler.trace.record(inferenceReq.ID, "model_end", &modelIndex, callFailure(modelErrors[modelIndex]))
 		})
 	}
 	modelCalls.Wait()
@@ -145,15 +185,9 @@ func (handler inferenceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 	needsFallback := ctx.Err() != nil
 	for modelIndex, modelResult := range predictions {
 		if modelErrors[modelIndex] != nil {
-			failureKind := "call_error"
-			if errors.Is(modelErrors[modelIndex], context.DeadlineExceeded) {
-				failureKind = "deadline"
-			} else if errors.Is(modelErrors[modelIndex], context.Canceled) {
-				failureKind = "cancelled"
-			}
 			predictions[modelIndex] = prediction{
 				ID: inferenceReq.ID, Model: &modelIndex,
-				CallNS: modelResult.CallNS, Failure: failureKind,
+				CallNS: modelResult.CallNS, Failure: callFailure(modelErrors[modelIndex]),
 			}
 			needsFallback = true
 			continue
@@ -161,6 +195,7 @@ func (handler inferenceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		if !modelResult.matchesCall(predictionRequest{inferenceReq, modelIndex}, handler.modelVersion) ||
 			(inferenceReq.Input.User != 0 && len(modelResult.Scores) != len(inferenceReq.Input.Items)) {
 			http.Error(w, "integrity violation", http.StatusBadGateway)
+			handler.trace.record(inferenceReq.ID, "response", &modelIndex, "integrity")
 			return
 		}
 	}
@@ -175,7 +210,11 @@ func (handler inferenceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 			reply.Top = rankProducts(inferenceReq.Input.Items, predictions)
 		}
 	}
-	_ = json.NewEncoder(w).Encode(reply)
+	if err := json.NewEncoder(w).Encode(reply); err != nil {
+		handler.trace.record(inferenceReq.ID, "response", nil, "write_error")
+		return
+	}
+	handler.trace.record(inferenceReq.ID, "response", nil, reply.Fallback)
 }
 
 func verifyWorkerPredictions(

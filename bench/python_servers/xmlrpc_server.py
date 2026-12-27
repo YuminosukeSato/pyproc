@@ -1,78 +1,89 @@
 #!/usr/bin/env python3
-"""
-XML-RPC server implementation over Unix Domain Socket.
-"""
+"""XML-RPC benchmark server over a Unix domain socket."""
 
-import os
+from __future__ import annotations
+
 import sys
-from xmlrpc.server import SimpleXMLRPCServer
+from pathlib import Path
 from socketserver import UnixStreamServer
+from typing import Final
+from xmlrpc.server import (
+    SimpleXMLRPCDispatcher,
+    SimpleXMLRPCRequestHandler,
+    SimpleXMLRPCServer,
+)
+
 from base_server import METHODS
 
 
+class _UnixRequestHandler(SimpleXMLRPCRequestHandler):
+    """Avoid setting the TCP-only TCP_NODELAY option on a Unix socket."""
+
+    disable_nagle_algorithm: Final = False
+
+
 class UnixXMLRPCServer(UnixStreamServer, SimpleXMLRPCServer):
-    """XML-RPC server using Unix Domain Socket."""
+    """Dispatch XML-RPC calls through one Unix listener."""
 
-    def __init__(self, socket_path, requestHandler=None, logRequests=False):
-        # Remove existing socket file if it exists
-        if os.path.exists(socket_path):
-            os.unlink(socket_path)
+    def __init__(
+        self,
+        socket_path: str,
+        requestHandler: type[SimpleXMLRPCRequestHandler] | None = None,
+        logRequests: bool = False,
+    ) -> None:
+        """Bind the Unix listener and register the shared workloads."""
+        self.__socket_path: Final = socket_path
+        path: Final = Path(socket_path)
+        if path.is_socket():
+            path.unlink()
 
-        self.socket_path = socket_path
-
-        # Initialize UnixStreamServer with the socket path
-        UnixStreamServer.__init__(self, socket_path, requestHandler)
-
-        # Initialize SimpleXMLRPCServer functionality
-        SimpleXMLRPCServer.__init__(
-            self,
-            None,
-            requestHandler,
-            logRequests,
-            allow_none=True,
-            encoding=None,
-            use_builtin_types=True,
+        self.__log_requests: Final = logRequests
+        # SimpleXMLRPCServer.__init__ would also construct a TCP server.
+        SimpleXMLRPCDispatcher.__init__(self, allow_none=True, use_builtin_types=True)
+        UnixStreamServer.__init__(
+            self, socket_path, requestHandler or _UnixRequestHandler
         )
-
-        # Register methods
-        for name, func in METHODS.items():
-            self.register_function(func, name)
+        for method_name, handler in METHODS.items():
+            self.register_function(handler, method_name)
 
         print(f"XML-RPC server listening on {socket_path}")
 
-    def server_bind(self):
-        """Override to use Unix socket binding."""
-        # Socket is already bound by UnixStreamServer
-        pass
+    @property
+    def logRequests(self) -> bool:
+        """Keep the request handler's standard logging flag read-only."""
+        return self.__log_requests
 
-    def server_activate(self):
-        """Override to use Unix socket activation."""
-        self.socket.listen(5)
+    @property
+    def socket_path(self) -> str:
+        """Return the configured Unix socket path."""
+        return self.__socket_path
 
-    def shutdown(self):
-        """Clean shutdown."""
+    def server_bind(self) -> None:
+        """Set the socket permissions before accepting clients."""
+        super().server_bind()
+        Path(self.socket_path).chmod(0o660)
+
+    def shutdown(self) -> None:
+        """Stop serving and remove the socket file."""
         super().shutdown()
-        if os.path.exists(self.socket_path):
-            os.unlink(self.socket_path)
+        path: Final = Path(self.socket_path)
+        if path.is_socket():
+            path.unlink(missing_ok=True)
 
 
-def main():
-    """Main entry point."""
+def main() -> None:
+    """Serve the socket path supplied on the command line."""
     if len(sys.argv) < 2:
         print("Usage: python xmlrpc_server.py <socket_path>")
         sys.exit(1)
 
-    socket_path = sys.argv[1]
-
-    # Create and run the server
-    server = UnixXMLRPCServer(socket_path)
-
-    try:
-        print(f"XML-RPC server running on {socket_path}")
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("\nShutting down XML-RPC server...")
-        server.shutdown()
+    with UnixXMLRPCServer(sys.argv[1]) as xmlrpc_server:
+        try:
+            print(f"XML-RPC server running on {xmlrpc_server.socket_path}")
+            xmlrpc_server.serve_forever()
+        except KeyboardInterrupt:
+            print("\nShutting down XML-RPC server...")
+            xmlrpc_server.shutdown()
 
 
 if __name__ == "__main__":

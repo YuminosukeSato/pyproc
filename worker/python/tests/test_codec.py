@@ -1,5 +1,7 @@
 """Test codec functionality."""
 
+from typing import Final
+
 import pytest
 
 import pyproc_worker.codec as codec_module
@@ -12,93 +14,88 @@ from pyproc_worker.codec import (
 )
 
 
-def test_json_codec() -> None:
-    """Test standard JSON codec."""
-    codec = JSONCodec()
-    assert codec.name == "json-stdlib"
-
-    # Test encoding and decoding
-    data = {"key": "value", "number": 42, "list": [1, 2, 3]}
-    encoded = codec.encode(data)
-    assert isinstance(encoded, bytes)
-
-    decoded = codec.decode(encoded)
-    assert decoded == data
-
-
-def test_orjson_codec() -> None:
-    """Test orjson codec if available."""
-    if not HAS_ORJSON:
-        pytest.skip("orjson not installed")
-
-    codec = OrjsonCodec()
-    assert codec.name == "json-orjson"
-
-    # Test encoding and decoding
-    data = {"key": "value", "number": 42, "list": [1, 2, 3]}
-    encoded = codec.encode(data)
-    assert isinstance(encoded, bytes)
-
-    decoded = codec.decode(encoded)
-    assert decoded == data
-
-
-def test_get_codec_auto() -> None:
-    """Test automatic codec selection."""
-    codec = get_codec("auto")
-
-    if HAS_MSGSPEC:
-        assert codec.name == "msgspec"
-    else:
+class TestCodec:
+    def test_json_codec(self) -> None:
+        """Test standard JSON codec."""
+        codec: Final = JSONCodec()
         assert codec.name == "json-stdlib"
 
+        # Test encoding and decoding
+        payload: Final = {"key": "value", "number": 42, "list": [1, 2, 3]}
+        encoded_payload: Final = codec.encode(payload)
+        assert isinstance(encoded_payload, bytes)
 
-def test_auto_never_selects_orjson(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Orjson has unfixed memory safety advisories and must stay opt-in."""
-    monkeypatch.setattr(codec_module, "HAS_MSGSPEC", False)
-    monkeypatch.setattr(codec_module, "HAS_ORJSON", True)
-    assert get_codec("auto").name == "json-stdlib"
+        decoded_payload: Final = codec.decode(encoded_payload)
+        assert decoded_payload == payload
 
+    def test_orjson_codec(self) -> None:
+        """Test orjson codec if available."""
+        if not HAS_ORJSON:
+            pytest.skip("orjson not installed")
 
-def test_get_codec_json() -> None:
-    """Test explicit JSON codec selection."""
-    codec = get_codec("json")
-    assert codec.name == "json-stdlib"
+        codec: Final = OrjsonCodec()
+        assert codec.name == "json-orjson"
 
+        # Test encoding and decoding
+        payload: Final = {"key": "value", "number": 42, "list": [1, 2, 3]}
+        encoded_payload: Final = codec.encode(payload)
+        assert isinstance(encoded_payload, bytes)
 
-def test_get_codec_orjson() -> None:
-    """Test explicit orjson codec selection."""
-    if not HAS_ORJSON:
-        pytest.skip("orjson not installed")
+        decoded_payload: Final = codec.decode(encoded_payload)
+        assert decoded_payload == payload
 
-    codec = get_codec("orjson")
-    assert codec.name == "json-orjson"
+    def test_get_codec_auto(self) -> None:
+        """Test automatic codec selection."""
+        codec: Final = get_codec("auto")
 
+        if HAS_MSGSPEC:
+            assert codec.name == "msgspec"
+        else:
+            assert codec.name == "json-stdlib"
 
-def test_codec_roundtrip() -> None:
-    """Test that all codecs can roundtrip various data types."""
-    test_data = [
-        {"simple": "string"},
-        {"number": 123.456},
-        {"list": [1, 2, 3, 4, 5]},
-        {"nested": {"a": 1, "b": {"c": 2}}},
-        {"unicode": "こんにちは世界"},
-        {"special": "!@#$%^&*()"},
-    ]
+    def test_auto_never_selects_orjson(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Orjson has unfixed memory safety advisories and must stay opt-in."""
+        monkeypatch.setattr(codec_module, "HAS_MSGSPEC", False)
+        monkeypatch.setattr(codec_module, "HAS_ORJSON", True)
+        assert get_codec("auto").name == "json-stdlib"
 
-    codecs_to_test = ["json"]
-    if HAS_ORJSON:
-        codecs_to_test.append("orjson")
+    def test_get_codec_json(self) -> None:
+        """Test explicit JSON codec selection."""
+        codec: Final = get_codec("json")
+        assert codec.name == "json-stdlib"
 
-    for codec_type in codecs_to_test:
-        codec = get_codec(codec_type)
-        for data in test_data:
-            encoded = codec.encode(data)
-            decoded = codec.decode(encoded)
-            assert decoded == data, f"Failed roundtrip for {codec_type} with data: {data}"
+    def test_get_codec_orjson(self) -> None:
+        """Test explicit orjson codec selection."""
+        if not HAS_ORJSON:
+            pytest.skip("orjson not installed")
 
+        codec: Final = get_codec("orjson")
+        assert codec.name == "json-orjson"
 
-def test_invalid_codec_type() -> None:
-    """Test that invalid codec type raises error."""
-    with pytest.raises(ValueError, match="Unknown codec type"):
-        get_codec("invalid")
+    def test_codec_roundtrip(self) -> None:
+        """Test that all codecs can roundtrip various data types."""
+        sample_payloads: Final = [
+            {"simple": "string"},
+            {"number": 123.456},
+            {"list": [1, 2, 3, 4, 5]},
+            {"nested": {"a": 1, "b": {"c": 2}}},
+            {"unicode": "こんにちは世界"},
+            {"special": "!@#$%^&*()"},
+        ]
+
+        def check_roundtrip(codec_type: str) -> None:
+            """Use one codec instance for all payloads of a given format."""
+            codec: Final = get_codec(codec_type)
+            for payload in sample_payloads:
+                assert codec.decode(codec.encode(payload)) == payload, (
+                    f"Failed roundtrip for {codec_type} with data: {payload}"
+                )
+
+        check_roundtrip("json")
+        if HAS_ORJSON:
+            check_roundtrip("orjson")
+
+    def test_invalid_codec_type(self) -> None:
+        """Test that invalid codec type raises error."""
+        with pytest.raises(ValueError, match="Unknown codec type"):
+            get_codec("invalid")

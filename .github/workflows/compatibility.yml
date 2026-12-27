@@ -47,7 +47,7 @@ jobs:
           pyproc-worker --help
           # Keep pytest from adding the source tree to the import path.
           python3 -I -m pytest -q --import-mode=importlib worker/python/tests
-          go test -race -count=1 -timeout 2m ./integration
+          go test -race -count=1 -timeout 2m ./integration ./pkg/functions ./pkg/pyproctest ./examples/functions
 
       - name: Keep the tested worker distributions for the release
         if: github.ref_type == 'tag' && matrix.python == '3.12'
@@ -78,3 +78,11 @@ jobs:
         run: go test -count=1 ./pkg/pyproc ./cmd/pyproc -run '^(TestPublicSurface|TestInitGeneratesWorkingProject)$'
       - name: Check both upgrade orders against the pinned baseline
         run: bash scripts/check-upgrade.sh
+
+      - name: Verify the published worker and both transition orders
+        run: |
+          python3 -m unittest discover -s scripts -p test_check_distribution.py
+          bash scripts/check-published-upgrade.sh
+
+      - name: Verify calls with a read-only project and no network
+        run: bash scripts/check-functions-offline.sh

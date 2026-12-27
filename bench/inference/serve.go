@@ -115,6 +115,7 @@ func serveInference(args []string) (serveErr error) {
 	modelCount := flags.Int("models", 2, "number of models (1 or 2)")
 	batchDelay := flags.Duration("batch-after", 2*time.Minute, "delay from first API request to batch start")
 	batchDuration := flags.Duration("batch-for", 0, "history processing duration (disabled by default)")
+	tracePath := flags.String("trace", "", "new file for per-ID server events (optional)")
 	maxInFlight := flags.Int("limit", 256, "maximum admitted HTTP requests")
 	_ = flags.Parse(args)
 	if *modelCount != 1 && *modelCount != 2 {
@@ -134,6 +135,18 @@ func serveInference(args []string) (serveErr error) {
 	handler := inferenceHandler{
 		modelVersion: probeFixture.Version, modelCount: *modelCount,
 		admissionSlots: make(chan struct{}, *maxInFlight),
+	}
+	if *tracePath != "" {
+		file, err := os.OpenFile(*tracePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return fmt.Errorf("create server trace: %w", err)
+		}
+		handler.trace = &traceLog{encoder: json.NewEncoder(file)}
+		defer func() {
+			handler.trace.mu.Lock()
+			defer handler.trace.mu.Unlock()
+			serveErr = errors.Join(serveErr, handler.trace.err, file.Close())
+		}()
 	}
 	workerCtx, stopWorkers := context.WithCancel(context.Background())
 	defer stopWorkers()
@@ -248,7 +261,7 @@ func serveInference(args []string) (serveErr error) {
 
 func main() {
 	if len(os.Args) < 2 {
-		log.Fatal("usage: inference serve|run [flags]")
+		log.Fatal("usage: inference serve|run|reconcile [flags]")
 	}
 	var err error
 	switch os.Args[1] {
@@ -256,6 +269,8 @@ func main() {
 		err = serveInference(os.Args[2:])
 	case "run":
 		err = runLoadTest(os.Args[2:])
+	case "reconcile":
+		err = reconcileReplay(os.Args[2:], os.Stdout)
 	default:
 		err = errors.New("unknown command")
 	}

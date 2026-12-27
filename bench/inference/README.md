@@ -57,7 +57,21 @@ Use a fresh server and cgroup for each trial. Pin CPU and memory externally, inc
 
 `summary.json` reports one row per phase. `AllMS`, `SuccessMS` and `DispatchLagMS` contain nearest-rank p50, p95 and p99 after sorting. Missing responses and unsent requests count as 1,000 ms in the all-request distribution and set `LowerBound`. Empty distributions are null. Only complete, correct 2xx responses within 200 ms count once. IDs, tenant, ticket, user, version, labels and top-ten order must match. Score tolerance is absolute 0.00001. Goodput divides successes by scheduled seconds and success percentage uses **all planned requests**.
 
-The client exits nonzero for incomplete measurement, unsent requests, dispatch p99 over 2 ms, no responses for an entire phase, or integrity errors. Integrity errors abort replay, leaving the incomplete phase invalid. The `-verify` mode also fails any missed success. A zero exit during ordinary load only confirms measurement validity. Evaluate normal and peak criteria separately, including fallback rate, memory and integrity checks. Report each trial and its range across repetitions. Do not average p99 values.
+The client exits nonzero for incomplete measurement, unsent requests, dispatch p99 over 2 ms, even one missing response, or integrity errors. Integrity errors abort replay, leaving the incomplete phase invalid. The `-verify` mode also fails any missed success. A zero exit during ordinary load only confirms measurement validity. Evaluate normal and peak criteria separately, including fallback rate, memory and integrity checks. Report each trial and its range across repetitions. Do not average p99 values.
+
+## Investigate incomplete replays
+
+Run reconciliation even if the load command failed. Keep the original results directory unchanged.
+
+```bash
+/tmp/inference reconcile -dir /tmp/verify-P-A > /tmp/verify-P-A.reconciliation.json
+```
+
+This reads `Seed` and each phase's `Planned` count from `summary.json`. Sequence numbers start at 1 and continue across phases. The check accepts out-of-order completions in `requests.jsonl`. It reports missing records, duplicate or unexpected IDs, wrong phases, unsent requests, lost responses and integrity failures. A nonzero exit preserves the JSON report for any of these issues or an already invalid phase. The totals count raw records, including duplicates. A completed HTTP error, fallback or late response still misses the success target.
+
+Use `Stage` and `Failure` together. A dispatch failure occurred before calling the HTTP client. A failure awaiting response headers can include a connection error. A body failure occurred after headers arrived. Earlier logs may only identify a generic response failure. A missing record alone cannot establish whether the server accepted that request.
+
+For a diagnostic trial, add `-trace /tmp/verify-P-A.server.jsonl` to `serve` with a fresh file path. Look up each affected ID in that file. The Go handler records acceptance, the start and end of each model call, and the response write without the payload. A handler write does not establish receipt by the load host. A Go call ending does not establish that Python stopped. Trace writes add work, so label traced trials separately. The original single loss in the early pilot remains unexplained.
 
 ## Limits
 

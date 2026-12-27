@@ -1,219 +1,171 @@
 #!/usr/bin/env python3
-"""
-{{.Name}} Worker - PyProc Python Worker Implementation
-"""
+"""{{.Name}} worker for pyproc."""
 
-import sys
-import os
+from __future__ import annotations
+
 import logging
-from typing import Dict, Any, List, Optional
+import os
+import sys
+import time
+from dataclasses import dataclass
+from typing import Any, Final
 
 from pyproc_worker import expose, run_worker
 from pyproc_worker.tracing import trace_method
 
-# Configure logging
 logging.basicConfig(
     level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
 )
-logger = logging.getLogger(__name__)
+logger: Final = logging.getLogger(__name__)
 
-# Initialize any required resources (models, databases, etc.)
-# This runs once when the worker starts
-def initialize():
-    """Initialize worker resources."""
-    logger.info("Initializing {{.Name}} worker...")
-    # Example: Load ML model, connect to database, etc.
-    # global model
-    # model = load_model("path/to/model")
-    pass
+
+@dataclass(frozen=True)
+class _WorkerInfo:
+    """Keep this worker's identity fixed for its lifetime."""
+
+    __name: Final[str]
+    __version: Final[str]
+
+    @property
+    def name(self) -> str:
+        """Return the configured worker name."""
+        return self.__name
+
+    def describe(self) -> dict[str, Any]:
+        """Build a fresh health report for the current process."""
+        return {"name": self.__name, "version": self.__version, "pid": os.getpid()}
+
+
+@dataclass(frozen=True)
+class _BatchAnalysis:
+    """Analyze one batch without sharing request state across calls."""
+
+    __items: Final[tuple[Any, ...]]
+
+    def summarize(self, options: dict[str, Any]) -> dict[str, Any]:
+        """Measure each item's length once for both summary and details."""
+        lengths: Final = tuple(len(str(item)) for item in self.__items)
+        summary: Final = {
+            "total_items": len(self.__items),
+            "processing_options": options,
+            "statistics": {
+                "avg": sum(lengths) / len(lengths) if lengths else 0,
+                "max": max(lengths, default=0),
+                "min": min(lengths, default=0),
+            },
+        }
+        details: Final = [
+            {
+                "index": index,
+                "item": item,
+                "analysis": {"length": lengths[index], "type": type(item).__name__},
+            }
+            for index, item in enumerate(self.__items)
+        ]
+        return {"summary": summary, "details": details}
+
+
+_WORKER: Final = _WorkerInfo("{{.Name}}", "0.1.0")
+
+
+def initialize() -> None:
+    """Initialize worker resources once at startup."""
+    logger.info("Initializing %s worker...", _WORKER.name)
+
 
 @expose
-def process(req: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Process a single request.
-    
-    Args:
-        req: Request dictionary with 'data' and optional 'config'
-    
-    Returns:
-        Dictionary with 'result', 'status', and optional 'error'
-    """
+def process(req: dict[str, Any]) -> dict[str, Any]:
+    """Process one request with its optional configuration."""
     try:
-        data = req.get('data')
-        config = req.get('config', {})
-        
-        # Your processing logic here
-        result = {
-            'processed_data': data,
-            'metadata': {
-                'timestamp': __import__('time').time(),
-                'config_used': config
-            }
+        result: Final = {
+            "processed_data": req.get("data"),
+            "metadata": {
+                "timestamp": time.time(),
+                "config_used": req.get("config", {}),
+            },
         }
-        
-        return {
-            'result': result,
-            'status': 'success'
-        }
-    except Exception as e:
-        logger.error(f"Processing error: {e}")
-        return {
-            'result': None,
-            'status': 'error',
-            'error': str(e)
-        }
+        return {"result": result, "status": "success"}
+    except Exception as error:
+        logger.error("Processing error: %s", error)
+        return {"result": None, "status": "error", "error": str(error)}
+
 
 @expose
-def analyze(req: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Analyze a batch of items.
-    
-    Args:
-        req: Request with 'items' list and optional 'options'
-    
-    Returns:
-        Dictionary with 'summary' and 'details'
-    """
-    items = req.get('items', [])
-    options = req.get('options', {})
-    
-    # Perform analysis
-    summary = {
-        'total_items': len(items),
-        'processing_options': options,
-        'statistics': {
-            # Add your analysis metrics here
-            'avg': sum(len(str(item)) for item in items) / len(items) if items else 0,
-            'max': max(len(str(item)) for item in items) if items else 0,
-            'min': min(len(str(item)) for item in items) if items else 0,
-        }
-    }
-    
-    # Process each item
-    details = []
-    for i, item in enumerate(items):
-        detail = {
-            'index': i,
-            'item': item,
-            'analysis': {
-                # Add item-specific analysis here
-                'length': len(str(item)),
-                'type': type(item).__name__
-            }
-        }
-        details.append(detail)
-    
-    return {
-        'summary': summary,
-        'details': details
-    }
+def analyze(req: dict[str, Any]) -> dict[str, Any]:
+    """Return batch statistics and details for each item."""
+    batch: Final = _BatchAnalysis(tuple(req.get("items", ())))
+    return batch.summarize(req.get("options", {}))
+
 
 @expose
-@trace_method  # Add tracing for performance monitoring
-def batch_process(req: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Process multiple items in batch.
-    
-    Args:
-        req: Request with 'batch' list of items to process
-    
-    Returns:
-        Dictionary with 'results' list and 'statistics'
-    """
-    batch = req.get('batch', [])
-    
-    results = []
-    errors = []
-    
+@trace_method
+def batch_process(req: dict[str, Any]) -> dict[str, Any]:
+    """Transform a batch and report individual failures."""
+    batch: Final = req.get("batch", ())
+    results: Final[list[dict[str, Any]]] = []
+    errors: Final[list[dict[str, Any]]] = []
     for item in batch:
         try:
-            # Process each item
-            result = {
-                'input': item,
-                'output': transform_item(item),
-                'success': True
-            }
-            results.append(result)
-        except Exception as e:
-            errors.append({
-                'input': item,
-                'error': str(e)
-            })
-    
+            results.append(
+                {
+                    "input": item,
+                    "output": transform_item(item),
+                    "success": True,
+                }
+            )
+        except Exception as error:
+            errors.append({"input": item, "error": str(error)})
+
     return {
-        'results': results,
-        'errors': errors,
-        'statistics': {
-            'total': len(batch),
-            'successful': len(results),
-            'failed': len(errors)
-        }
+        "results": results,
+        "errors": errors,
+        "statistics": {
+            "total": len(batch),
+            "successful": len(results),
+            "failed": len(errors),
+        },
     }
+
 
 @expose
-def health_check(req: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Custom health check with detailed status.
-    
-    Returns:
-        Dictionary with health status and metrics
-    """
+def health_check(req: dict[str, Any]) -> dict[str, Any]:
+    """Report the current process's health and resource use."""
     import psutil
-    import time
-    
-    process = psutil.Process()
-    
+
+    process_info: Final = psutil.Process()
     return {
-        'status': 'healthy',
-        'timestamp': time.time(),
-        'metrics': {
-            'memory_mb': process.memory_info().rss / 1024 / 1024,
-            'cpu_percent': process.cpu_percent(),
-            'num_threads': process.num_threads(),
+        "status": "healthy",
+        "timestamp": time.time(),
+        "metrics": {
+            "memory_mb": process_info.memory_info().rss / 1024 / 1024,
+            "cpu_percent": process_info.cpu_percent(),
+            "num_threads": process_info.num_threads(),
         },
-        'worker_info': {
-            'name': '{{.Name}}',
-            'version': '0.1.0',
-            'pid': os.getpid()
-        }
+        "worker_info": _WORKER.describe(),
     }
 
-# Helper functions (not exposed)
+
 def transform_item(item: Any) -> Any:
-    """
-    Transform a single item (helper function).
-    
-    This is not exposed to the Go side.
-    """
-    # Your transformation logic here
+    """Transform nested values while preserving list and dictionary structure."""
     if isinstance(item, str):
         return item.upper()
-    elif isinstance(item, (int, float)):
+    if isinstance(item, (int, float)):
         return item * 2
-    elif isinstance(item, list):
-        return [transform_item(x) for x in item]
-    elif isinstance(item, dict):
-        return {k: transform_item(v) for k, v in item.items()}
-    else:
-        return item
+    if isinstance(item, list):
+        return [transform_item(value) for value in item]
+    if isinstance(item, dict):
+        return {key: transform_item(value) for key, value in item.items()}
+    return item
+
 
 def validate_input(data: Any) -> bool:
-    """
-    Validate input data (helper function).
-    """
-    # Add your validation logic
+    """Accept any non-null input."""
     return data is not None
 
-if __name__ == '__main__':
-    # Initialize resources
+
+if __name__ == "__main__":
     initialize()
-    
-    # Start the worker
-    # Socket path can be provided via command line or environment variable
-    socket_path = None
-    if len(sys.argv) > 1:
-        socket_path = sys.argv[1]
-    
-    logger.info("Starting {{.Name}} worker...")
+    socket_path: Final = sys.argv[1] if len(sys.argv) > 1 else None
+    logger.info("Starting %s worker...", _WORKER.name)
     run_worker(socket_path, codec_type="auto")
