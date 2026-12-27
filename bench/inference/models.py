@@ -115,9 +115,11 @@ class ProductWorkload:
             affinity + pair_features[:, 1] + pair_features[:, 17],
             affinity + pair_features[:, 6] - pair_features[:, 20],
         ):
-            model = HistGradientBoostingClassifier(random_state=_SEED, max_iter=40)
-            model.fit(pair_features, target_score + rng.normal(size=training_size) > 0)
-            model_bundle["models"].append(model)
+            model_bundle["models"].append(
+                HistGradientBoostingClassifier(random_state=_SEED, max_iter=40).fit(
+                    pair_features, target_score + rng.normal(size=training_size) > 0
+                )
+            )
         return model_bundle
 
     @staticmethod

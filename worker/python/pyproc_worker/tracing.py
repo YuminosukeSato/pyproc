@@ -9,6 +9,8 @@ from functools import cache
 from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING, Any, Final, Protocol, TypeVar
 
+from ._final import FinalFields
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from contextlib import AbstractContextManager
@@ -40,10 +42,14 @@ def _worker_package_version() -> str:
         return "unknown"
 
 
-class TracingManager:
+class TracingManager(FinalFields):
     """Manage one tracer and its service configuration."""
 
     __slots__ = ("__enabled", "__service_name", "__tracer")
+
+    __enabled: Final[bool]
+    __service_name: Final[str]
+    __tracer: Final[trace.Tracer | None]
 
     def __init__(self, enabled: bool = True, service_name: str = "pyproc-worker") -> None:
         """Initialize the tracing manager.
@@ -53,9 +59,9 @@ class TracingManager:
             service_name: Name of the service for tracing.
 
         """
-        self.__enabled: Final = enabled and HAS_OTEL
-        self.__service_name: Final = service_name
-        self.__tracer: Final = self.__configure_tracer() if self.__enabled else None
+        self.__enabled = enabled and HAS_OTEL
+        self.__service_name = service_name
+        self.__tracer = self.__configure_tracer() if self.__enabled else None
 
     @property
     def enabled(self) -> bool:
@@ -146,10 +152,13 @@ class TracingManager:
         return extract(carrier) if self.__enabled else None
 
 
-class WorkerTracing:
+class WorkerTracing(FinalFields):
     """Trace requests with the settings selected when the worker starts."""
 
     __slots__ = ("__manager", "__worker_id")
+
+    __worker_id: Final[str]
+    __manager: Final[TracingManager]
 
     def __init__(self, worker_id: str | None = None) -> None:
         """Initialize worker tracing.
@@ -158,8 +167,8 @@ class WorkerTracing:
             worker_id: Optional worker ID for identification.
 
         """
-        self.__worker_id: Final = worker_id or f"worker-{os.getpid()}"
-        self.__manager: Final = TracingManager(
+        self.__worker_id = worker_id or f"worker-{os.getpid()}"
+        self.__manager = TracingManager(
             enabled=os.environ.get("PYPROC_TRACING_ENABLED", "false").lower() == "true",
             service_name=os.environ.get("PYPROC_SERVICE_NAME", "pyproc-worker"),
         )

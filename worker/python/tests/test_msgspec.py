@@ -76,12 +76,15 @@ class TestMsgspec:
             "large_list": list(range(1000)),
         }
 
-        # Test both msgspec JSON and MessagePack
-        for codec_type in ["msgspec", "msgpack"]:
-            codec = get_codec(codec_type)
-            encoded_payload = codec.encode(nested_payload)
-            decoded_payload = codec.decode(encoded_payload)
+        def check_roundtrip(codec_type: str) -> None:
+            """Round-trip the same nested payload with a fresh codec."""
+            codec: Final = get_codec(codec_type)
+            encoded_payload: Final = codec.encode(nested_payload)
+            decoded_payload: Final = codec.decode(encoded_payload)
             assert decoded_payload == nested_payload
+
+        check_roundtrip("msgspec")
+        check_roundtrip("msgpack")
 
     def test_msgspec_performance(self) -> None:
         """Simple performance test to verify msgspec is faster than stdlib JSON."""

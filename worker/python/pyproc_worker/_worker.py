@@ -7,13 +7,17 @@ import logging
 import os
 from contextlib import suppress
 from dataclasses import dataclass, field
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from ._endpoints import METHODS
+from ._final import FinalFields
 from ._transport import FramedConnection, UnixListener
 from .cancellation import CancellationError, CancellationManager
 from .codec import Codec, get_codec
 from .tracing import WorkerTracing, get_tracing
+
+if TYPE_CHECKING:
+    import socket
 
 _logger: Final = logging.getLogger(__name__)
 
@@ -72,15 +76,19 @@ class _Dispatcher:
                 return {"id": request_id, "ok": False, "error": str(exc)}
 
 
-class Worker:
+class Worker(FinalFields):
     """Run one application worker. Connection state lives only for a single client."""
 
     __slots__ = ("__codec", "__dispatcher", "__listener")
 
+    __listener: Final[UnixListener]
+    __codec: Final[Codec]
+    __dispatcher: Final[_Dispatcher]
+
     def __init__(self, socket_path: str, codec_type: str = "auto") -> None:
-        self.__listener: Final = UnixListener(socket_path)
-        self.__codec: Final = get_codec(codec_type)
-        self.__dispatcher: Final = _Dispatcher()
+        self.__listener = UnixListener(socket_path)
+        self.__codec = get_codec(codec_type)
+        self.__dispatcher = _Dispatcher()
         _logger.info("Using codec: %s", self.__codec.name)
 
     @classmethod
@@ -118,14 +126,18 @@ class Worker:
             _logger.info("Worker listening on %s", self.socket_path)
             while True:
                 try:
-                    client_socket, _ = listener.accept()
-                    with client_socket:
-                        self.handle_connection(FramedConnection(client_socket, self.__codec))
+                    self.__accept_client(listener)
                 except KeyboardInterrupt:
                     _logger.info("Worker shutting down")
                     return
                 except Exception:
                     _logger.exception("Connection error")
+
+    def __accept_client(self, listener: socket.socket) -> None:
+        """Keep the accepted socket local to this client's lifetime."""
+        client_socket: Final = listener.accept()[0]
+        with client_socket:
+            self.handle_connection(FramedConnection(client_socket, self.__codec))
 
     def handle_connection(self, channel: FramedConnection) -> None:
         """Serve one caller-owned connection until EOF or a framing error.

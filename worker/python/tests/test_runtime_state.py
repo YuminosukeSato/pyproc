@@ -7,6 +7,7 @@ from typing import Final
 
 import pytest
 
+from pyproc_worker._final import FinalFields
 from pyproc_worker.cancellation import (
     CancellableOperation,
     CancellationError,
@@ -37,7 +38,14 @@ class TestRuntimeState:
         codec: Final = codec_type()
         encoder: Final = codec.encoder
         decoder: Final = codec.decoder
-        _assert_read_only(codec, "name", "encoder", "decoder")
+        _assert_read_only(
+            codec,
+            "name",
+            "encoder",
+            "decoder",
+            "_MsgspecCodec__encoder",
+            "_MsgspecCodec__decoder",
+        )
         assert codec.decode(codec.encode({"answer": 42})) == {"answer": 42}
         assert codec.encoder is encoder
         assert codec.decoder is decoder
@@ -99,6 +107,44 @@ class TestRuntimeState:
         assert caught.value.reason == "Operation cancelled"
         assert caught.value.__traceback__ is not None
         manager.check_cancellation(7)
+
+    def test_only_final_fields_are_protected(self) -> None:
+        """Inherited settings are fixed, while a regular field remains writable."""
+
+        class Settings(FinalFields):
+            name: Final[str]
+
+            def __init__(self) -> None:
+                self.name = "worker"
+
+        class State(Settings):
+            count: int = 0
+
+        state: Final = State()
+        state.count += 1
+        _assert_read_only(state, "name")
+        assert state.name == "worker"
+        assert state.count == 1
+        del state.count
+        assert state.count == 0
+
+    def test_fixed_settings_and_mutable_progress(self) -> None:
+        """A second assignment inside the worker cannot change either fixed setting."""
+        event: Final = threading.Event()
+        interval: Final = 2
+        operation: Final = CancellableOperation(event, check_interval=interval)
+        operation.check()
+        _assert_read_only(
+            operation,
+            "_CancellableOperation__cancel_event",
+            "_CancellableOperation__check_interval",
+            "_CancellableOperation__progress",
+        )
+        assert operation.cancel_event is event
+        assert operation.check_interval == interval
+        assert operation.iteration == 1
+        operation.check()
+        assert operation.iteration == interval
 
     def test_operation_check_interval(self) -> None:
         """The operation alone advances its counter and checks on schedule."""

@@ -9,6 +9,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Final, Literal
 
+from ._final import FinalFields
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from types import TracebackType
@@ -18,13 +20,16 @@ if TYPE_CHECKING:
 logger: Final = logging.getLogger(__name__)
 
 
-class CancellationError(Exception):
+class CancellationError(FinalFields, Exception):
     """Exception raised when an operation is cancelled."""
+
+    __request_id: Final[int]
+    __reason: Final[str]
 
     def __init__(self, request_id: int, reason: str = "Operation cancelled") -> None:
         """Keep cancellation details read-only while allowing traceback updates."""
-        self.__request_id: Final = request_id
-        self.__reason: Final = reason
+        self.__request_id = request_id
+        self.__reason = reason
         super().__init__(f"Request {request_id} cancelled: {reason}")
 
     @property
@@ -192,10 +197,23 @@ def make_cancellable(func: Callable[..., Any]) -> Callable[[dict[str, Any], thre
     return wrapper
 
 
-class CancellableOperation:
+class _Progress:
+    """Count checks without replacing the operation's fixed state."""
+
+    __slots__ = ("iteration",)
+
+    def __init__(self) -> None:
+        self.iteration: int = 0
+
+
+class CancellableOperation(FinalFields):
     """Check a shared cancellation event at a fixed interval."""
 
-    __slots__ = ("__cancel_event", "__check_interval", "__iteration")
+    __slots__ = ("__cancel_event", "__check_interval", "__progress")
+
+    __cancel_event: Final[threading.Event]
+    __check_interval: Final[int]
+    __progress: Final[_Progress]
 
     def __init__(self, cancel_event: threading.Event, check_interval: int = 100) -> None:
         """Initialize a cancellable operation.
@@ -205,9 +223,9 @@ class CancellableOperation:
             check_interval: How often to check for cancellation (iterations).
 
         """
-        self.__cancel_event: Final = cancel_event
-        self.__check_interval: Final = check_interval
-        self.__iteration = 0
+        self.__cancel_event = cancel_event
+        self.__check_interval = check_interval
+        self.__progress = _Progress()
 
     @property
     def cancel_event(self) -> threading.Event:
@@ -222,7 +240,7 @@ class CancellableOperation:
     @property
     def iteration(self) -> int:
         """Return how many times the operation has checked its progress."""
-        return self.__iteration
+        return self.__progress.iteration
 
     def check(self) -> None:
         """Advance the iteration counter and check for cancellation when due.
@@ -231,8 +249,9 @@ class CancellableOperation:
             CancellationError: If cancellation is observed at the configured interval.
 
         """
-        self.__iteration += 1
-        if self.__iteration % self.__check_interval == 0 and self.__cancel_event.is_set():
+        progress: Final = self.__progress
+        progress.iteration += 1
+        if progress.iteration % self.__check_interval == 0 and self.__cancel_event.is_set():
             raise CancellationError(0, "Operation cancelled")
 
     def __enter__(self) -> Self:

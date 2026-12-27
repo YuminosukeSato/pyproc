@@ -35,10 +35,8 @@ class MessagePackRPCServer(ThreadedRPCServer[bytes, list[Any]]):
         """Receive exactly n bytes, or return None on early EOF."""
         received_bytes: Final = bytearray()
         while len(received_bytes) < n:
-            chunk = conn.recv(n - len(received_bytes))
-            if not chunk:
+            if not self._receive_chunk(conn, received_bytes, n - len(received_bytes)):
                 return None
-            received_bytes.extend(chunk)
         return bytes(received_bytes)
 
     def send_message(self, conn: socket.socket, message: list[Any]) -> None:
@@ -54,7 +52,10 @@ class MessagePackRPCServer(ThreadedRPCServer[bytes, list[Any]]):
             if not isinstance(request, list) or len(request) != 4:
                 return self.error_response(0, "Invalid request format")
 
-            message_type, message_id, method_name, method_params = request
+            message_type: Final = request[0]
+            message_id: Final = request[1]
+            method_name: Final = request[2]
+            method_params: Final = request[3]
             if message_type != 0:
                 return self.error_response(message_id, "Invalid message type")
 

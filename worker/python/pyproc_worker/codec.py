@@ -6,6 +6,8 @@ import json
 from abc import ABC, abstractmethod
 from typing import Any, Final
 
+from ._final import FinalFields
+
 try:
     import orjson
 except ImportError:
@@ -96,18 +98,21 @@ class OrjsonCodec(Codec):
         return "json-orjson"
 
 
-class _MsgspecCodec(Codec):
+class _MsgspecCodec(FinalFields, Codec):
     """Reuse one encoder and decoder for the selected msgspec format."""
 
     __slots__ = ("__decoder", "__encoder")
+
+    __encoder: Final[_msgspec_json_module.Encoder | _msgspec_msgpack_module.Encoder]
+    __decoder: Final[_msgspec_json_module.Decoder[Any] | _msgspec_msgpack_module.Decoder[Any]]
 
     def __init__(self, module: Any) -> None:
         """Construct both components from the same format module."""
         if not HAS_MSGSPEC or module is None:
             error_message: Final = "msgspec is not installed. Install with: uv add msgspec"
             raise ImportError(error_message)
-        self.__encoder: Final = module.Encoder()
-        self.__decoder: Final = module.Decoder()
+        self.__encoder = module.Encoder()
+        self.__decoder = module.Decoder()
 
     @property
     def encoder(self) -> _msgspec_json_module.Encoder | _msgspec_msgpack_module.Encoder:

@@ -83,18 +83,17 @@ class TestCodec:
             {"special": "!@#$%^&*()"},
         ]
 
-        codec_types: Final = ["json"]
-        if HAS_ORJSON:
-            codec_types.append("orjson")
-
-        for codec_type in codec_types:
-            codec = get_codec(codec_type)
+        def check_roundtrip(codec_type: str) -> None:
+            """Use one codec instance for all payloads of a given format."""
+            codec: Final = get_codec(codec_type)
             for payload in sample_payloads:
-                encoded_payload = codec.encode(payload)
-                decoded_payload = codec.decode(encoded_payload)
-                assert decoded_payload == payload, (
+                assert codec.decode(codec.encode(payload)) == payload, (
                     f"Failed roundtrip for {codec_type} with data: {payload}"
                 )
+
+        check_roundtrip("json")
+        if HAS_ORJSON:
+            check_roundtrip("orjson")
 
     def test_invalid_codec_type(self) -> None:
         """Test that invalid codec type raises error."""

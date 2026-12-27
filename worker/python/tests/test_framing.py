@@ -21,12 +21,11 @@ if TYPE_CHECKING:
 
 @pytest.fixture
 def socket_pair() -> Iterator[tuple[socket.socket, socket.socket]]:
-    sender_socket, receiver_socket = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-    sender_socket.settimeout(5)
-    receiver_socket.settimeout(5)
-    yield sender_socket, receiver_socket
-    sender_socket.close()
-    receiver_socket.close()
+    pair: Final = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    with pair[0], pair[1]:
+        for stream in pair:
+            stream.settimeout(5)
+        yield pair
 
 
 def _make_json_connection(
@@ -44,7 +43,8 @@ class TestFramedConnection:
         self,
         socket_pair: tuple[socket.socket, socket.socket],
     ) -> None:
-        sender_socket, receiver_socket = socket_pair
+        sender_socket: Final = socket_pair[0]
+        receiver_socket: Final = socket_pair[1]
         payload: Final = os.urandom(600 * 1024)
         sender_thread: Final = threading.Thread(
             target=_make_json_connection(sender_socket, len(payload)).write_message,
@@ -58,7 +58,8 @@ class TestFramedConnection:
         self,
         socket_pair: tuple[socket.socket, socket.socket],
     ) -> None:
-        sender_socket, receiver_socket = socket_pair
+        sender_socket: Final = socket_pair[0]
+        receiver_socket: Final = socket_pair[1]
         sender_socket.sendall(b"\xff\xff\xff\xff")
         with pytest.raises(ValueError, match="exceeds max frame size"):
             _make_json_connection(receiver_socket).read_message()
@@ -69,7 +70,8 @@ class TestFramedConnection:
         socket_pair: tuple[socket.socket, socket.socket],
         partial_frame: bytes,
     ) -> None:
-        sender_socket, receiver_socket = socket_pair
+        sender_socket: Final = socket_pair[0]
+        receiver_socket: Final = socket_pair[1]
         sender_socket.sendall(partial_frame)
         sender_socket.shutdown(socket.SHUT_WR)
         with pytest.raises(RuntimeError, match="Connection closed after"):
@@ -79,7 +81,8 @@ class TestFramedConnection:
         self,
         socket_pair: tuple[socket.socket, socket.socket],
     ) -> None:
-        sender_socket, receiver_socket = socket_pair
+        sender_socket: Final = socket_pair[0]
+        receiver_socket: Final = socket_pair[1]
         sender_socket.close()
         assert _make_json_connection(receiver_socket).read_message() is None
 
@@ -97,7 +100,8 @@ class TestFramedConnection:
         def big(_request_body: object) -> str:
             return "x" * 2048
 
-        client_socket, worker_socket = socket_pair
+        client_socket: Final = socket_pair[0]
+        worker_socket: Final = socket_pair[1]
         worker: Final = Worker("unused", "json")
         client_connection: Final = _make_json_connection(client_socket)
         for _ in range(2):  # the connection stays usable
@@ -105,11 +109,16 @@ class TestFramedConnection:
         client_socket.shutdown(socket.SHUT_WR)
         with ENDPOINTS.isolated(big):
             worker.handle_connection(_make_json_connection(worker_socket))
-        for _ in range(2):
-            error_response = JSONCodec().decode(client_connection.read_message() or b"")
+
+        def check_error_response() -> None:
+            """Read one error without consuming the next response."""
+            error_response: Final = JSONCodec().decode(client_connection.read_message() or b"")
             assert error_response["id"] == 7  # noqa: PLR2004
             assert error_response["ok"] is False
             assert "exceeds max frame size" in error_response["error"]
+
+        for _ in range(2):
+            check_error_response()
 
 
 class TestUnixListener:

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
+from ._final import FinalFields
 from .codec import Codec, get_codec
 
 # Keep this in sync with framing.DefaultMaxFrameSize in Go.
@@ -17,10 +18,14 @@ _MAX_RECV_BYTES: Final = 256 * 1024
 _LENGTH: Final = struct.Struct(">I")
 
 
-class FramedConnection:
+class FramedConnection(FinalFields):
     """A single stream with a fixed codec and payload limit."""
 
     __slots__ = ("__codec", "__conn", "__max_frame_size")
+
+    __conn: Final[socket.socket]
+    __codec: Final[Codec]
+    __max_frame_size: Final[int]
 
     def __init__(
         self,
@@ -28,9 +33,9 @@ class FramedConnection:
         codec: Codec | None = None,
         max_frame_size: int = MAX_FRAME_SIZE,
     ) -> None:
-        self.__conn: Final = conn
-        self.__codec: Final = codec if codec is not None else get_codec("auto")
-        self.__max_frame_size: Final = max_frame_size
+        self.__conn = conn
+        self.__codec = codec if codec is not None else get_codec("auto")
+        self.__max_frame_size = max_frame_size
 
     @property
     def conn(self) -> socket.socket:
@@ -104,13 +109,20 @@ class FramedConnection:
         """Bound individual allocations and distinguish clean EOF from a short frame."""
         received: Final = bytearray()
         while len(received) < byte_count:
-            chunk = self.__conn.recv(min(byte_count - len(received), _MAX_RECV_BYTES))
-            if not chunk:
+            if not self.__append_chunk(received, byte_count):
                 if not received:
                     return None
                 raise RuntimeError(f"Connection closed after {len(received)} of {byte_count} bytes")
-            received.extend(chunk)
         return bytes(received)
+
+    def __append_chunk(self, received: bytearray, byte_count: int) -> bool:
+        """Append a bounded chunk and report whether the stream supplied any bytes."""
+        remaining: Final = byte_count - len(received)
+        chunk: Final = self.__conn.recv(min(remaining, _MAX_RECV_BYTES))
+        if not chunk:
+            return False
+        received.extend(chunk)
+        return True
 
 
 @dataclass(frozen=True)

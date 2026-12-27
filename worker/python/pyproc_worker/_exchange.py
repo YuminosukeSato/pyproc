@@ -10,6 +10,8 @@ from dataclasses import field as dataclass_field
 from types import MappingProxyType
 from typing import Any, Final, Union, get_args, get_origin
 
+from ._final import FinalFields
+
 _LIMITS: Final = MappingProxyType(
     {
         f"{sign}int{bits}": (0, 2**bits - 1) if sign else (-(2 ** (bits - 1)), 2 ** (bits - 1) - 1)
@@ -33,14 +35,18 @@ _MAX_INT_CHARS: Final = len(str(2**64 - 1))
 _FLAGS: Final = frozenset({"optional", "nullable", "positional"})
 
 
-class MismatchError(ValueError):
+class MismatchError(FinalFields, ValueError):
     """A value mismatch carrying only schema paths and fixed type descriptions."""
+
+    __path: Final[str]
+    __expected: Final[str]
+    __actual: Final[str]
 
     def __init__(self, path: str, expected: str, actual: str) -> None:
         super().__init__(f"{path}: expected {expected}, got {actual}")
-        self.__path: Final = path
-        self.__expected: Final = expected
-        self.__actual: Final = actual
+        self.__path = path
+        self.__expected = expected
+        self.__actual = actual
 
     @property
     def details(self) -> dict[str, str]:

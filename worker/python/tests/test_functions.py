@@ -91,10 +91,15 @@ def call(x: int, /, y=7, *, flag=True, note: Optional[str]="default") -> str:
         body: Final = request('{"x":0,"y":0,"flag":false,"note":null}')
         assert registry.invoke(body)["payload"] == '"0,0,False,None"'
         assert registry.invoke(request('{"x":0,"note":""}'))["payload"] == '"0,7,True,"'
-        for payload in ('{"X":1}', '{"x":null}', '{"x":0,"flag":null}', '{"x":0,"secret":"v"}'):
-            reply = registry.invoke(request(payload))
+
+        def check_invalid_input(payload: str) -> None:
+            """Invalid calls must redact the payload and identify the failing stage."""
+            reply: Final = registry.invoke(request(payload))
             assert reply["error"]["stage"] == "input"
             assert "secret" not in str(reply)
+
+        for payload in ('{"X":1}', '{"x":null}', '{"x":0,"flag":null}', '{"x":0,"secret":"v"}'):
+            check_invalid_input(payload)
 
     def test_omitted_positional_cannot_shift_later_arguments(self, project: Path) -> None:
         fields: Final = [
@@ -341,8 +346,7 @@ class TestRegistryIsolation:
             {"extra": 0},
             {"name": []},
         ):
-            reply = registry.invoke({**request("1"), **patch})
-            assert reply["error"]["stage"] == "contract"
+            assert registry.invoke({**request("1"), **patch})["error"]["stage"] == "contract"
         assert vars(sys.modules["function_app"])["calls"] == 0
         vars(sys.modules["function_app"])["call"] = None
         assert registry.invoke(request("2")) == {

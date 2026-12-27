@@ -109,16 +109,26 @@ class _Application:
         ids: Final[set[str]] = set()
         with _worker_scope((str(self.root), *sys.path)):
             for entry in entries:
-                if entry.keys() != {"id", "name", "input", "output"}:
-                    raise RegistrationError("invalid function entry")
-                name, identity = entry["name"], entry["id"]
-                if type(identity) is not str or not identity or identity in ids or name in bindings:
-                    raise RegistrationError("invalid or duplicate function identity")
-                identity.encode("utf-8")
-                ids.add(identity)
-                bindings[name] = self.bind(entry)
+                self.__register_entry(entry, bindings, ids)
             # Imports may add dependency directories for use on later calls.
             return Registry(bindings, tuple(sys.path))
+
+    def __register_entry(
+        self,
+        entry: dict[str, Any],
+        bindings: dict[str, FunctionBinding],
+        ids: set[str],
+    ) -> None:
+        """Validate each name and contract ID once before binding the function."""
+        if entry.keys() != {"id", "name", "input", "output"}:
+            raise RegistrationError("invalid function entry")
+        name: Final[str] = entry["name"]
+        identity: Final[str] = entry["id"]
+        if type(identity) is not str or not identity or identity in ids or name in bindings:
+            raise RegistrationError("invalid or duplicate function identity")
+        identity.encode("utf-8")
+        ids.add(identity)
+        bindings[name] = self.bind(entry)
 
 
 @dataclass(frozen=True)

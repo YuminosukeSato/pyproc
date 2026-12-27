@@ -150,6 +150,15 @@ class ThreadedRPCServer(ABC, Generic[_Request, _Reply]):
     def protocol(self) -> str:
         """Return the protocol name used in status messages."""
 
+    def __accept_client(self, listener: socket.socket) -> None:
+        """Bind one accepted socket to its own serving thread."""
+        client_socket: Final = listener.accept()[0]
+        threading.Thread(
+            target=self.handle_connection,
+            args=(client_socket,),
+            daemon=True,
+        ).start()
+
     def start(self) -> None:
         """Accept connections until the listener stops."""
         path: Final = Path(self.socket_path)
@@ -164,12 +173,7 @@ class ThreadedRPCServer(ABC, Generic[_Request, _Reply]):
                 print(f"{self.protocol} server listening on {self.socket_path}")
                 while self.__listener is listener:
                     try:
-                        client_socket, _ = listener.accept()
-                        threading.Thread(
-                            target=self.handle_connection,
-                            args=(client_socket,),
-                            daemon=True,
-                        ).start()
+                        self.__accept_client(listener)
                     except Exception as accept_error:
                         if self.running:
                             print(f"Error accepting connection: {accept_error}")
@@ -195,6 +199,15 @@ class ThreadedRPCServer(ABC, Generic[_Request, _Reply]):
             print(f"Error handling connection: {connection_error}")
         finally:
             conn.close()
+
+    @staticmethod
+    def _receive_chunk(conn: socket.socket, buffer: bytearray, limit: int) -> bool:
+        """Append up to limit bytes, returning False at EOF."""
+        chunk: Final = conn.recv(limit)
+        if not chunk:
+            return False
+        buffer.extend(chunk)
+        return True
 
     @abstractmethod
     def read_message(self, conn: socket.socket) -> _Request | None:

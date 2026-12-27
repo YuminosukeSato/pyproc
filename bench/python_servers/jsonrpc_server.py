@@ -25,8 +25,7 @@ class JSONRPCServer(ThreadedRPCServer[Any, Response]):
         """Read a JSON value, allowing UTF-8 characters to span reads."""
         received_bytes: Final = bytearray()
         decoder: Final = json.JSONDecoder()
-        while chunk := conn.recv(4096):
-            received_bytes.extend(chunk)
+        while self._receive_chunk(conn, received_bytes, 4096):
             try:
                 return decoder.raw_decode(received_bytes.decode("utf-8"))[0]
             except (json.JSONDecodeError, UnicodeDecodeError):

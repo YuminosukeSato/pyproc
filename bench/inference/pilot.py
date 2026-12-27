@@ -114,6 +114,13 @@ class Pilot:
         )
         return fixture_dir
 
+    def __check_integrity(self, workload: str, adapter: str) -> None:
+        """Stop before the next trial if this adapter produced incorrect results."""
+        summary_path: Final = self.root / f"{workload}-{adapter}/summary.json"
+        summary: Final = json.loads(summary_path.read_text())
+        if summary["Phases"][0]["IntegrityErrors"]:
+            raise SystemExit("integrity failure, stopping the pilot")
+
     def run(self, training_size: int) -> None:
         """Build the local binary and replay each workload with both adapters."""
         self.root.mkdir(parents=True, exist_ok=False)
@@ -124,17 +131,15 @@ class Pilot:
             env={**os.environ, "CGO_ENABLED": "0"},
         )
         failed_trials: Final[list[str]] = []
-        for workload in ("A", "B"):
-            fixture_dir = self.__generate(workload, training_size)
+        fixtures: Final = (
+            self.__generate(workload, training_size) for workload in ("A", "B")
+        )
+        for fixture_dir in fixtures:
             for adapter in ("P", "H"):
-                print(f"Running {workload} on {adapter}", flush=True)
+                print(f"Running {fixture_dir.name} on {adapter}", flush=True)
                 if not self.trial(inference_binary, fixture_dir, adapter):
-                    failed_trials.append(f"{workload}-{adapter}")
-                summary = json.loads(
-                    (self.root / f"{workload}-{adapter}/summary.json").read_text()
-                )
-                if summary["Phases"][0]["IntegrityErrors"]:
-                    raise SystemExit("integrity failure, stopping the pilot")
+                    failed_trials.append(f"{fixture_dir.name}-{adapter}")
+                self.__check_integrity(fixture_dir.name, adapter)
         if failed_trials:
             raise SystemExit("failed or invalid trials: " + ", ".join(failed_trials))
 
