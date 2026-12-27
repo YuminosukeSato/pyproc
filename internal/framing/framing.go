@@ -23,7 +23,7 @@ type Framer struct {
 
 // NewFramer creates a new framer with default max frame size
 func NewFramer(rw io.ReadWriter) *Framer {
-			return &Framer{
+	return &Framer{
 		rw:           rw,
 		maxFrameSize: DefaultMaxFrameSize,
 		enhancedMode: false,

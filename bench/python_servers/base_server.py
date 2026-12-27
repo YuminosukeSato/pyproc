@@ -4,7 +4,7 @@ Base functions for RPC server benchmarking.
 All RPC servers will expose these same methods for fair comparison.
 """
 
-import   time
+import time
 import statistics
 
 
