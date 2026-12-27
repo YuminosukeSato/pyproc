@@ -2,6 +2,7 @@ package functions
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -85,36 +86,9 @@ type Client struct {
 
 // The application root is added only by the registry, after importing the worker.
 // Neither application paths nor contract data are interpolated into source code.
-const launcher = `import os
-import sys
-from pathlib import Path
-
-here = Path(__file__).resolve().parent
-runtime = os.environ.get("PYPROC_FUNCTION_RUNTIME")
-if runtime:
-    sys.path.insert(0, runtime)
-
-def reject(reason):
-    (here / "failure").write_text(reason, encoding="utf-8")
-    raise SystemExit(1)
-
-try:
-    if runtime:
-        from importlib.util import find_spec
-        spec = find_spec("pyproc_worker")
-        if not spec or not spec.origin or not Path(spec.origin).resolve().is_relative_to(Path(runtime).resolve()):
-            reject("matching pyproc-worker required in selected runtime")
-    from pyproc_worker.functions import RegistrationError, serve
-except Exception:
-    reject("matching pyproc-worker required")
-
-try:
-    serve(here / "manifest.json")
-except RegistrationError as error:
-    reject(str(error))
-except Exception:
-    reject("worker failed to start or serve")
-`
+//
+//go:embed launcher.py
+var launcher string
 
 // Open starts workers and registers all functions before returning. The context
 // controls the lifetime of the processes. Use a separate context for each call.

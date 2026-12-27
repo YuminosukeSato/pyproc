@@ -49,12 +49,13 @@ from importlib.metadata import version
 from pathlib import Path
 import sys
 import tomllib
+from typing import Final
 
 import pyproc_worker
 
-expected_version = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["project"]["version"]
-installed_version = version("pyproc-worker")
-module_path = Path(pyproc_worker.__file__).resolve()
+expected_version: Final = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["project"]["version"]
+installed_version: Final = version("pyproc-worker")
+module_path: Final = Path(pyproc_worker.__file__).resolve()
 if installed_version != expected_version or not module_path.is_relative_to(Path(sys.prefix).resolve()):
     sys.exit(f"Expected installed worker {expected_version}, found {installed_version} at {module_path}")
 print(f"pyproc-worker {installed_version}, msgspec {version('msgspec')}")

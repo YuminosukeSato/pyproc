@@ -38,7 +38,14 @@ class MismatchError(ValueError):
 
     def __init__(self, path: str, expected: str, actual: str) -> None:
         super().__init__(f"{path}: expected {expected}, got {actual}")
-        self.details: Final = {"path": path, "expected": expected, "actual": actual}
+        self.__path: Final = path
+        self.__expected: Final = expected
+        self.__actual: Final = actual
+
+    @property
+    def details(self) -> dict[str, str]:
+        """Build a separate JSON object for each response."""
+        return {"path": self.__path, "expected": self.__expected, "actual": self.__actual}
 
 
 def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -83,11 +90,11 @@ def _check_text(value: str, path: str) -> None:
 class Field:
     """A declared struct member, including its Python argument rules."""
 
-    name: str
-    schema: Schema
-    optional: bool = False
-    nullable: bool = False
-    positional: bool = False
+    name: Final[str]
+    schema: Final[Schema]
+    optional: Final[bool] = False
+    nullable: Final[bool] = False
+    positional: Final[bool] = False
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> Field:
@@ -118,11 +125,15 @@ class Field:
 class Schema:
     """An immutable Go exchange type shared by registration and dispatch."""
 
-    kind: str
-    elem: Schema | None = None
-    length: int | None = None
-    fields: tuple[Field, ...] = ()
-    _field_names: frozenset[str] = dataclass_field(init=False, default=frozenset(), repr=False)
+    kind: Final[str]
+    elem: Final[Schema | None] = None
+    length: Final[int | None] = None
+    fields: Final[tuple[Field, ...]] = ()
+    _field_names: Final[frozenset[str]] = dataclass_field(
+        init=False,
+        default=frozenset(),
+        repr=False,
+    )
 
     def __post_init__(self) -> None:
         """Index field names once so every request uses the same immutable allowlist."""

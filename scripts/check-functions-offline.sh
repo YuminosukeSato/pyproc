@@ -38,30 +38,46 @@ docker run --rm -i --network none --read-only --user 1000:1000 --cap-drop ALL \
     --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 \
     "$(cat "$trial/image-id")" /venv/bin/python -I -B - <<'PY'
 import hashlib
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 import subprocess
+from types import MappingProxyType
+from typing import Final
 
 
-def snapshot():
-    entries = {}
-    for root in (Path("/app"), Path("/venv")):
-        for path in root.rglob("*"):
-            if path.is_symlink():
-                entries[path] = path.readlink()
-            elif path.is_dir():
-                entries[path] = None
-            else:
-                entries[path] = hashlib.sha256(path.read_bytes()).hexdigest()
-    return entries
+@dataclass(frozen=True)
+class Project:
+    """Observe the application and its virtual environment without modifying them."""
+
+    __roots: Final[tuple[Path, ...]]
+
+    @staticmethod
+    def __fingerprint(path: Path) -> Path | str | None:
+        """Retain symlink targets, directory markers and file contents separately."""
+        if path.is_symlink():
+            return path.readlink()
+        if path.is_dir():
+            return None
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def snapshot(self) -> Mapping[Path, Path | str | None]:
+        """Capture an immutable record of every entry in the project."""
+        return MappingProxyType({
+            path: self.__fingerprint(path)
+            for root in self.__roots
+            for path in root.rglob("*")
+        })
 
 
-before = snapshot()
-result = subprocess.run(
+project: Final = Project((Path("/app"), Path("/venv")))
+before: Final = project.snapshot()
+result: Final = subprocess.run(
     ["/functions.test", "-test.run", "^TestOfflineProject$", "-test.v", "-test.timeout=2m"],
     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
 )
 print(result.stdout, end="")
-if snapshot() != before:
+if project.snapshot() != before:
     raise SystemExit("Application or virtual environment changed")
 result.check_returncode()
 if not any(line.startswith("--- PASS: TestOfflineProject (") for line in result.stdout.splitlines()):

@@ -15,11 +15,11 @@ from ._exchange import Field, MismatchError, Schema, load_json
 class FunctionBinding:
     """A validated callable. The signature is checked before the first call."""
 
-    identity: str
-    target: Callable[..., Any]
-    inputs: Schema
-    output: Schema
-    _positional: tuple[str, ...] = dataclass_field(init=False, default=(), repr=False)
+    identity: Final[str]
+    target: Final[Callable[..., Any]]
+    inputs: Final[Schema]
+    output: Final[Schema]
+    _positional: Final[tuple[str, ...]] = dataclass_field(init=False, default=(), repr=False)
 
     def _signature(self) -> inspect.Signature:
         """Inspect the actual callable, ignoring any wrapped function's defaults."""

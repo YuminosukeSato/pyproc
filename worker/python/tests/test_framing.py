@@ -5,12 +5,13 @@ import socket
 import stat
 import struct
 import threading
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import pytest
 
 import pyproc_worker
 from pyproc_worker import FramedConnection, Worker, _bind_socket
+from pyproc_worker._endpoints import ENDPOINTS
 from pyproc_worker.codec import JSONCodec
 
 if TYPE_CHECKING:
@@ -19,106 +20,127 @@ if TYPE_CHECKING:
 
 
 @pytest.fixture
-def pair() -> Iterator[tuple[socket.socket, socket.socket]]:
-    left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-    left.settimeout(5)
-    right.settimeout(5)
-    yield left, right
-    left.close()
-    right.close()
+def socket_pair() -> Iterator[tuple[socket.socket, socket.socket]]:
+    sender_socket, receiver_socket = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    sender_socket.settimeout(5)
+    receiver_socket.settimeout(5)
+    yield sender_socket, receiver_socket
+    sender_socket.close()
+    receiver_socket.close()
 
 
-def _framed(conn: socket.socket, limit: int = 1024) -> FramedConnection:
-    return FramedConnection(conn, JSONCodec(), max_frame_size=limit)
+def _make_json_connection(
+    stream_socket: socket.socket,
+    max_payload_bytes: int = 1024,
+) -> FramedConnection:
+    return FramedConnection(stream_socket, JSONCodec(), max_frame_size=max_payload_bytes)
 
 
-def test_limit_matches_go_default() -> None:
-    assert pyproc_worker.MAX_FRAME_SIZE == 10 * 1024 * 1024
+class TestFramedConnection:
+    def test_limit_matches_go_default(self) -> None:
+        assert pyproc_worker.MAX_FRAME_SIZE == 10 * 1024 * 1024
+
+    def test_round_trip_larger_than_one_chunk(
+        self,
+        socket_pair: tuple[socket.socket, socket.socket],
+    ) -> None:
+        sender_socket, receiver_socket = socket_pair
+        payload: Final = os.urandom(600 * 1024)
+        sender_thread: Final = threading.Thread(
+            target=_make_json_connection(sender_socket, len(payload)).write_message,
+            args=(payload,),
+        )
+        sender_thread.start()
+        assert _make_json_connection(receiver_socket, len(payload)).read_message() == payload
+        sender_thread.join()
+
+    def test_oversized_length_is_rejected_before_reading(
+        self,
+        socket_pair: tuple[socket.socket, socket.socket],
+    ) -> None:
+        sender_socket, receiver_socket = socket_pair
+        sender_socket.sendall(b"\xff\xff\xff\xff")
+        with pytest.raises(ValueError, match="exceeds max frame size"):
+            _make_json_connection(receiver_socket).read_message()
+
+    @pytest.mark.parametrize("partial_frame", [b"\x00\x00", struct.pack(">I", 10) + b"abc"])
+    def test_truncated_frame_is_an_error(
+        self,
+        socket_pair: tuple[socket.socket, socket.socket],
+        partial_frame: bytes,
+    ) -> None:
+        sender_socket, receiver_socket = socket_pair
+        sender_socket.sendall(partial_frame)
+        sender_socket.shutdown(socket.SHUT_WR)
+        with pytest.raises(RuntimeError, match="Connection closed after"):
+            _make_json_connection(receiver_socket).read_message()
+
+    def test_clean_close_returns_none(
+        self,
+        socket_pair: tuple[socket.socket, socket.socket],
+    ) -> None:
+        sender_socket, receiver_socket = socket_pair
+        sender_socket.close()
+        assert _make_json_connection(receiver_socket).read_message() is None
+
+    def test_write_rejects_oversized_message(
+        self,
+        socket_pair: tuple[socket.socket, socket.socket],
+    ) -> None:
+        with pytest.raises(ValueError, match="exceeds max frame size"):
+            _make_json_connection(socket_pair[0], max_payload_bytes=4).write_message(b"12345")
+
+    def test_oversized_response_becomes_an_error(
+        self,
+        socket_pair: tuple[socket.socket, socket.socket],
+    ) -> None:
+        def big(_request_body: object) -> str:
+            return "x" * 2048
+
+        client_socket, worker_socket = socket_pair
+        worker: Final = Worker("unused", "json")
+        client_connection: Final = _make_json_connection(client_socket)
+        for _ in range(2):  # the connection stays usable
+            client_connection.write_message(b'{"id": 7, "method": "big", "body": {}}')
+        client_socket.shutdown(socket.SHUT_WR)
+        with ENDPOINTS.isolated(big):
+            worker.handle_connection(_make_json_connection(worker_socket))
+        for _ in range(2):
+            error_response = JSONCodec().decode(client_connection.read_message() or b"")
+            assert error_response["id"] == 7  # noqa: PLR2004
+            assert error_response["ok"] is False
+            assert "exceeds max frame size" in error_response["error"]
 
 
-def test_round_trip_larger_than_one_chunk(pair: tuple[socket.socket, socket.socket]) -> None:
-    left, right = pair
-    data = os.urandom(600 * 1024)
-    sender = threading.Thread(target=_framed(left, len(data)).write_message, args=(data,))
-    sender.start()
-    assert _framed(right, len(data)).read_message() == data
-    sender.join()
+class TestUnixListener:
+    @pytest.mark.parametrize(
+        ("umask", "expected_mode"),
+        [(0o000, 0o660), (0o022, 0o640), (0o077, 0o600)],
+    )
+    def test_socket_never_grants_access_to_others(
+        self,
+        tmp_path: Path,
+        umask: int,
+        expected_mode: int,
+    ) -> None:
+        socket_path: Final = tmp_path / "w.sock"
+        previous_umask: Final = os.umask(umask)
+        try:
+            listener: Final = _bind_socket(str(socket_path))
+            assert os.umask(umask) == umask
+        finally:
+            os.umask(previous_umask)
+        with listener:
+            assert stat.S_IMODE(socket_path.stat().st_mode) == expected_mode
 
+    def test_stale_socket_is_replaced(self, tmp_path: Path) -> None:
+        socket_path: Final = str(tmp_path / "w.sock")
+        _bind_socket(socket_path).close()
+        _bind_socket(socket_path).close()
 
-def test_oversized_length_is_rejected_before_reading(
-    pair: tuple[socket.socket, socket.socket],
-) -> None:
-    left, right = pair
-    left.sendall(b"\xff\xff\xff\xff")
-    with pytest.raises(ValueError, match="exceeds max frame size"):
-        _framed(right).read_message()
-
-
-@pytest.mark.parametrize("sent", [b"\x00\x00", struct.pack(">I", 10) + b"abc"])
-def test_truncated_frame_is_an_error(
-    pair: tuple[socket.socket, socket.socket],
-    sent: bytes,
-) -> None:
-    left, right = pair
-    left.sendall(sent)
-    left.shutdown(socket.SHUT_WR)
-    with pytest.raises(RuntimeError, match="Connection closed after"):
-        _framed(right).read_message()
-
-
-def test_clean_close_returns_none(pair: tuple[socket.socket, socket.socket]) -> None:
-    left, right = pair
-    left.close()
-    assert _framed(right).read_message() is None
-
-
-def test_write_rejects_oversized_message(pair: tuple[socket.socket, socket.socket]) -> None:
-    with pytest.raises(ValueError, match="exceeds max frame size"):
-        _framed(pair[0], limit=4).write_message(b"12345")
-
-
-def test_oversized_response_becomes_an_error(
-    pair: tuple[socket.socket, socket.socket],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setitem(pyproc_worker._exposed_functions, "big", lambda _req: "x" * 2048)  # noqa: SLF001
-    left, right = pair
-    worker = Worker("unused", "json")
-    worker.framed_conn = _framed(right)
-    client = _framed(left)
-    for _ in range(2):  # the connection stays usable
-        client.write_message(b'{"id": 7, "method": "big", "body": {}}')
-    left.shutdown(socket.SHUT_WR)
-    worker._handle_connection()  # noqa: SLF001
-    for _ in range(2):
-        response = JSONCodec().decode(client.read_message() or b"")
-        assert response["id"] == 7  # noqa: PLR2004
-        assert response["ok"] is False
-        assert "exceeds max frame size" in response["error"]
-
-
-@pytest.mark.parametrize(("umask", "expected"), [(0o000, 0o660), (0o022, 0o640), (0o077, 0o600)])
-def test_socket_never_grants_access_to_others(tmp_path: Path, umask: int, expected: int) -> None:
-    path = tmp_path / "w.sock"
-    old_umask = os.umask(umask)
-    try:
-        sock = _bind_socket(str(path))
-        assert os.umask(umask) == umask
-    finally:
-        os.umask(old_umask)
-    with sock:
-        assert stat.S_IMODE(path.stat().st_mode) == expected
-
-
-def test_stale_socket_is_replaced(tmp_path: Path) -> None:
-    path = str(tmp_path / "w.sock")
-    _bind_socket(path).close()
-    _bind_socket(path).close()
-
-
-def test_other_files_are_not_replaced(tmp_path: Path) -> None:
-    path = tmp_path / "important.txt"
-    path.write_text("keep me")
-    with pytest.raises(FileExistsError):
-        _bind_socket(str(path))
-    assert path.read_text() == "keep me"
+    def test_other_files_are_not_replaced(self, tmp_path: Path) -> None:
+        regular_file: Final = tmp_path / "important.txt"
+        regular_file.write_text("keep me")
+        with pytest.raises(FileExistsError):
+            _bind_socket(str(regular_file))
+        assert regular_file.read_text() == "keep me"

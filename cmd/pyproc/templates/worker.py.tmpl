@@ -1,98 +1,70 @@
 #!/usr/bin/env python3
-"""
-{{.ProjectName}} Python Worker
-"""
+"""{{.ProjectName}} Python worker."""
+
+from __future__ import annotations
 
 import random
+from dataclasses import dataclass
+from typing import Any, Final
 
 from pyproc_worker import expose, run_worker
 
-@expose
-def predict(req):
-    """
-    Sample prediction function.
-    
-    Args:
-        req: Dict with 'text' key
-    
-    Returns:
-        Dict with prediction results
-    """
-    text = req.get('text', '')
-    
-    # Simulate some ML prediction logic
-    score = random.random()
-    confidence = random.uniform(0.7, 1.0)
-    labels = ['positive', 'negative', 'neutral']
-    label = random.choice(labels)
-    
-    return {
-        'score': score,
-        'confidence': confidence,
-        'label': label,
-        'text_length': len(text)
-    }
 
-@expose
-def process_batch(req):
-    """
-    Process a batch of items.
-    
-    Args:
-        req: Dict with 'items' list
-    
-    Returns:
-        Dict with processed results
-    """
-    items = req.get('items', [])
-    
-    results = []
-    for item in items:
-        # Process each item
-        result = {
-            'id': item.get('id'),
-            'processed': True,
-            'score': random.random()
+@dataclass(frozen=True)
+class _PredictionModel:
+    """Share immutable labels and scoring rules across worker calls."""
+
+    __labels: Final[tuple[str, ...]] = ("positive", "negative", "neutral")
+
+    def predict(self, text: str) -> dict[str, Any]:
+        """Simulate a prediction for one text."""
+        return {
+            "score": random.random(),
+            "confidence": random.uniform(0.7, 1.0),
+            "label": random.choice(self.__labels),
+            "text_length": len(text),
         }
-        results.append(result)
-    
-    return {
-        'results': results,
-        'total': len(results),
-        'success': True
-    }
+
+    @staticmethod
+    def score_item(item: dict[str, Any]) -> dict[str, Any]:
+        """Score an item and keep its identifier in the reply."""
+        return {"id": item.get("id"), "processed": True, "score": random.random()}
+
+
+_MODEL: Final = _PredictionModel()
+
 
 @expose
-def analyze(req):
-    """
-    Analyze input data.
-    
-    Args:
-        req: Dict with analysis parameters
-    
-    Returns:
-        Dict with analysis results
-    """
-    data = req.get('data', {})
-    options = req.get('options', {})
-    
-    # Perform analysis
-    analysis = {
-        'summary': f"Analyzed {len(data)} data points",
-        'metrics': {
-            'mean': random.uniform(0, 100),
-            'std': random.uniform(0, 20),
-            'min': random.uniform(0, 50),
-            'max': random.uniform(50, 100)
-        },
-        'recommendations': [
-            "Consider increasing sample size",
-            "Review outlier detection parameters"
-        ]
-    }
-    
-    return analysis
+def predict(req: dict[str, Any]) -> dict[str, Any]:
+    """Return a sample prediction for the supplied text."""
+    return _MODEL.predict(req.get("text", ""))
 
-if __name__ == '__main__':
-    # Run the worker
+
+@expose
+def process_batch(req: dict[str, Any]) -> dict[str, Any]:
+    """Score a batch of items in input order."""
+    results: Final = [_MODEL.score_item(item) for item in req.get("items", ())]
+    return {"results": results, "total": len(results), "success": True}
+
+
+@expose
+def analyze(req: dict[str, Any]) -> dict[str, Any]:
+    """Return simulated metrics for the input data."""
+    data: Final = req.get("data", {})
+    return {
+        "summary": f"Analyzed {len(data)} data points",
+        "metrics": {
+            "mean": random.uniform(0, 100),
+            "std": random.uniform(0, 20),
+            "min": random.uniform(0, 50),
+            "max": random.uniform(50, 100),
+        },
+        "recommendations": [
+            "Consider increasing sample size",
+            "Review outlier detection parameters",
+        ],
+    }
+
+
+if __name__ == "__main__":
     run_worker()

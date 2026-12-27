@@ -13,8 +13,9 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Callable, Final
 
-from . import _exposed_functions, expose, health, run_worker
+from . import health, run_worker
 from ._binding import FunctionBinding
+from ._endpoints import ENDPOINTS
 from ._exchange import MismatchError, Schema, load_json
 
 if TYPE_CHECKING:
@@ -29,28 +30,29 @@ class RegistrationError(ValueError):
 
 
 @contextmanager
-def _worker_scope(search_path: tuple[str, ...] | None) -> Iterator[None]:
+def _worker_scope(
+    search_path: tuple[str, ...] | None,
+    *only: Callable[..., Any],
+) -> Iterator[None]:
     """Scope imports, legacy decorators and bytecode settings to this worker."""
     previous_path: Final = sys.path.copy()
     previous_bytecode: Final = sys.dont_write_bytecode
-    previous_methods: Final = _exposed_functions.copy()
     try:
         if search_path is not None:
             sys.path[:] = search_path
         sys.dont_write_bytecode = True
-        yield
+        with ENDPOINTS.isolated(*only):
+            yield
     finally:
         sys.path[:] = previous_path
         sys.dont_write_bytecode = previous_bytecode
-        _exposed_functions.clear()
-        _exposed_functions.update(previous_methods)
 
 
 @dataclass(frozen=True)
 class _Application:
     """Resolve synchronous functions under one trusted application root."""
 
-    root: Path
+    root: Final[Path]
 
     def _check_location(self, module: str) -> None:
         """Require a file inside the selected root for every package and module."""
@@ -124,8 +126,8 @@ class Registry:
     """An immutable snapshot of the worker's allowlist, keyed by function name."""
 
     bindings: InitVar[Mapping[str, FunctionBinding]]
-    _search_path: tuple[str, ...] | None = field(default=None, repr=False)
-    _bindings: Mapping[str, FunctionBinding] = field(init=False, repr=False)
+    _search_path: Final[tuple[str, ...] | None] = field(default=None, repr=False)
+    _bindings: Final[Mapping[str, FunctionBinding]] = field(init=False, repr=False)
 
     def __post_init__(self, bindings: Mapping[str, FunctionBinding]) -> None:
         """Detach the lookup table from the caller's mutable input."""
@@ -171,20 +173,14 @@ class Registry:
 
     def serve(self) -> None:
         """Keep the application importable across calls to the JSON worker."""
-        with _worker_scope(self._search_path):
-            _exposed_functions.clear()
-            expose(health)
-            expose(self.pyproc_invoke)
+        with _worker_scope(self._search_path, health, self.pyproc_invoke):
             run_worker(codec_type="json")
 
     def pyproc_invoke(self, body: dict[str, Any]) -> dict[str, Any]:
-        """Dispatch one worker request and drop decorators from lazy imports."""
-        methods: Final = _exposed_functions.copy()
-        try:
+        """Reuse the serving scope, including its fixed endpoints, across requests."""
+        if ENDPOINTS.is_isolated:
             return self._dispatch(body)
-        finally:
-            _exposed_functions.clear()
-            _exposed_functions.update(methods)
+        return self.invoke(body)
 
 
 def load_registry(path: str | Path) -> Registry:

@@ -1,156 +1,86 @@
 #!/usr/bin/env python3
-"""
-JSON-RPC 2.0 server implementation over Unix Domain Socket.
-"""
+"""JSON-RPC 2.0 benchmark server over a Unix domain socket."""
+
+from __future__ import annotations
 
 import json
-import os
 import socket
 import sys
-import threading
-from base_server import METHODS
+from typing import Any, Final
+
+from base_server import METHODS, Response, ThreadedRPCServer
 
 
-class JSONRPCServer:
-    """JSON-RPC 2.0 server using Unix Domain Socket."""
+class JSONRPCServer(ThreadedRPCServer[Any, Response]):
+    """Handle JSON-RPC 2.0 messages."""
 
-    def __init__(self, socket_path):
-        self.socket_path = socket_path
-        self.sock = None
-        self.running = False
+    __slots__ = ()
 
-    def start(self):
-        """Start the JSON-RPC server."""
-        # Remove existing socket file if it exists
-        if os.path.exists(self.socket_path):
-            os.unlink(self.socket_path)
+    @property
+    def protocol(self) -> str:
+        """Return the server's protocol name."""
+        return "JSON-RPC"
 
-        # Create Unix Domain Socket
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.bind(self.socket_path)
-        self.sock.listen(5)
-        self.running = True
-
-        print(f"JSON-RPC server listening on {self.socket_path}")
-
-        while self.running:
+    def read_message(self, conn: socket.socket) -> Any:
+        """Read a JSON value, allowing UTF-8 characters to span reads."""
+        received_bytes: Final = bytearray()
+        decoder: Final = json.JSONDecoder()
+        while chunk := conn.recv(4096):
+            received_bytes.extend(chunk)
             try:
-                conn, _ = self.sock.accept()
-                # Handle each connection in a separate thread
-                thread = threading.Thread(target=self.handle_connection, args=(conn,))
-                thread.daemon = True
-                thread.start()
-            except Exception as e:
-                if self.running:
-                    print(f"Error accepting connection: {e}")
-
-    def handle_connection(self, conn):
-        """Handle a client connection."""
-        try:
-            while True:
-                # Read JSON-RPC request
-                data = self.read_message(conn)
-                if not data:
-                    break
-
-                # Process request
-                response = self.process_request(data)
-
-                # Send response
-                self.send_message(conn, response)
-        except Exception as e:
-            print(f"Error handling connection: {e}")
-        finally:
-            conn.close()
-
-    def read_message(self, conn):
-        """Read a JSON message from the connection."""
-        # Read until we get a complete JSON object
-        buffer = b""
-        decoder = json.JSONDecoder()
-
-        while True:
-            chunk = conn.recv(4096)
-            if not chunk:
-                return None
-
-            buffer += chunk
-            try:
-                # Try to decode JSON from buffer
-                text = buffer.decode("utf-8")
-                obj, idx = decoder.raw_decode(text)
-                # Remove processed data from buffer
-                buffer = text[idx:].encode("utf-8")
-                return obj
+                return decoder.raw_decode(received_bytes.decode("utf-8"))[0]
             except (json.JSONDecodeError, UnicodeDecodeError):
-                # Need more data
                 continue
+        return None
 
-    def send_message(self, conn, message):
-        """Send a JSON message to the connection."""
-        data = json.dumps(message).encode("utf-8")
-        conn.sendall(data)
+    def send_message(self, conn: socket.socket, message: Response) -> None:
+        """Send a UTF-8 JSON response."""
+        conn.sendall(json.dumps(message).encode("utf-8"))
 
-    def process_request(self, request):
-        """Process a JSON-RPC request and return a response."""
-        # Validate request format
+    def process_request(self, request: Any) -> Response:
+        """Dispatch a JSON-RPC request, preserving the caller's ID."""
         if not isinstance(request, dict):
             return self.error_response(None, -32700, "Parse error")
 
-        jsonrpc = request.get("jsonrpc")
-        method = request.get("method")
-        params = request.get("params")
-        req_id = request.get("id")
+        request_id: Final = request.get("id")
+        if request.get("jsonrpc") != "2.0":
+            return self.error_response(request_id, -32600, "Invalid Request")
 
-        # Validate JSON-RPC version
-        if jsonrpc != "2.0":
-            return self.error_response(req_id, -32600, "Invalid Request")
-
-        # Check if method exists
-        if method not in METHODS:
-            return self.error_response(req_id, -32601, "Method not found")
+        method_name: Final = request.get("method")
+        try:
+            handler: Final = METHODS[method_name]
+        except (KeyError, TypeError):
+            return self.error_response(request_id, -32601, "Method not found")
 
         try:
-            # Call the method
-            result = METHODS[method](params)
+            method_result: Final = handler(request.get("params"))
+            return {"jsonrpc": "2.0", "result": method_result, "id": request_id}
+        except Exception as method_error:
+            return self.error_response(
+                request_id, -32603, f"Internal error: {method_error}"
+            )
 
-            # Return success response
-            return {"jsonrpc": "2.0", "result": result, "id": req_id}
-        except Exception as e:
-            # Return error response
-            return self.error_response(req_id, -32603, f"Internal error: {str(e)}")
-
-    def error_response(self, req_id, code, message):
-        """Create an error response."""
+    def error_response(self, req_id: Any, code: int, message: str) -> Response:
+        """Build a JSON-RPC error response."""
         return {
             "jsonrpc": "2.0",
             "error": {"code": code, "message": message},
             "id": req_id,
         }
 
-    def stop(self):
-        """Stop the server."""
-        self.running = False
-        if self.sock:
-            self.sock.close()
-        if os.path.exists(self.socket_path):
-            os.unlink(self.socket_path)
 
-
-def main():
-    """Main entry point."""
+def main() -> None:
+    """Serve the socket path supplied on the command line."""
     if len(sys.argv) < 2:
         print("Usage: python jsonrpc_server.py <socket_path>")
         sys.exit(1)
 
-    socket_path = sys.argv[1]
-    server = JSONRPCServer(socket_path)
-
+    jsonrpc_server: Final = JSONRPCServer(sys.argv[1])
     try:
-        server.start()
+        jsonrpc_server.start()
     except KeyboardInterrupt:
         print("\nShutting down JSON-RPC server...")
-        server.stop()
+        jsonrpc_server.stop()
 
 
 if __name__ == "__main__":

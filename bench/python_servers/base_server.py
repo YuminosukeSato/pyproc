@@ -1,91 +1,209 @@
 #!/usr/bin/env python3
-"""
-Base functions for RPC server benchmarking.
-All RPC servers will expose these same methods for fair comparison.
-"""
+"""Common workloads and Unix socket lifecycle for RPC benchmarks."""
 
-import time
+from __future__ import annotations
+
+import socket
 import statistics
+import threading
+import time
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any, Final, Generic, TypeVar
+
+Response = dict[str, Any]
 
 
-def predict(params):
-    """Simple prediction function that multiplies input by 2."""
-    if isinstance(params, dict):
-        value = params.get("value", 0)
-    elif isinstance(params, (list, tuple)) and len(params) > 0:
-        value = params[0] if isinstance(params[0], dict) else params[0]
-        if isinstance(value, dict):
-            value = value.get("value", 0)
-    else:
-        value = params if isinstance(params, (int, float)) else 0
+class BenchmarkMethods:
+    """Provide identical benchmark methods across all three protocols."""
 
-    return {"result": value * 2, "model": "simple-multiplier", "confidence": 0.99}
+    @staticmethod
+    def predict(params: Any) -> Response:
+        """Multiply the first input value by two."""
+        input_value: Final = (
+            params.get("value", 0)
+            if isinstance(params, dict)
+            else BenchmarkMethods.__positional_value(params)
+        )
+        return {
+            "result": input_value * 2,
+            "model": "simple-multiplier",
+            "confidence": 0.99,
+        }
+
+    @staticmethod
+    def __positional_value(params: Any) -> Any:
+        """Accept numeric arguments and the first item of a positional request."""
+        if isinstance(params, (list, tuple)) and params:
+            first: Final = params[0]
+            return first.get("value", 0) if isinstance(first, dict) else first
+        return params if isinstance(params, (int, float)) else 0
+
+    @staticmethod
+    def process_batch(params: Any) -> Response:
+        """Double a batch while preserving the caller's metadata."""
+        input_values: Final = (
+            params.get("values", [])
+            if isinstance(params, dict)
+            else (params if isinstance(params, list) else [])
+        )
+        metadata: Final = params.get("metadata", {}) if isinstance(params, dict) else {}
+        doubled_values: Final = [value * 2 for value in input_values]
+        return {
+            "results": doubled_values,
+            "count": len(doubled_values),
+            "sum": sum(doubled_values),
+            "metadata": metadata,
+        }
+
+    @staticmethod
+    def compute_stats(params: Any) -> Response:
+        """Compute the requested statistics for a list of numbers."""
+        numbers: Final = (
+            params.get("numbers", [])
+            if isinstance(params, dict)
+            else (params if isinstance(params, list) else [])
+        )
+        stat_options: Final = (
+            params.get("options", {}) if isinstance(params, dict) else {}
+        )
+        if not numbers:
+            return {"count": 0, "mean": 0, "min": 0, "max": 0, "sum": 0}
+
+        summary: Final[Response] = {
+            "count": len(numbers),
+            "mean": statistics.mean(numbers),
+            "min": min(numbers),
+            "max": max(numbers),
+            "sum": sum(numbers),
+        }
+        if stat_options.get("compute_variance"):
+            summary["variance"] = (
+                statistics.variance(numbers) if len(numbers) > 1 else 0
+            )
+        if stat_options.get("compute_std_dev"):
+            summary["std_dev"] = statistics.stdev(numbers) if len(numbers) > 1 else 0
+        if stat_options.get("compute_median"):
+            summary["median"] = statistics.median(numbers)
+        return summary
+
+    @staticmethod
+    def echo_test(params: Any) -> Response:
+        """Echo the request and current time."""
+        return {"echo": params, "timestamp": time.time()}
+
+    @staticmethod
+    def health() -> Response:
+        """Return the health status and current time."""
+        return {"status": "healthy", "timestamp": time.time()}
 
 
-def process_batch(params):
-    """Process a batch of values."""
-    if isinstance(params, dict):
-        values = params.get("values", [])
-        metadata = params.get("metadata", {})
-    else:
-        values = params if isinstance(params, list) else []
-        metadata = {}
+predict: Final = BenchmarkMethods.predict
+process_batch: Final = BenchmarkMethods.process_batch
+compute_stats: Final = BenchmarkMethods.compute_stats
+echo_test: Final = BenchmarkMethods.echo_test
+health: Final = BenchmarkMethods.health
 
-    results = [v * 2 for v in values]
-    return {
-        "results": results,
-        "count": len(results),
-        "sum": sum(results),
-        "metadata": metadata,
+METHODS: Final[Mapping[str, Callable[..., Response]]] = MappingProxyType(
+    {
+        "predict": predict,
+        "process_batch": process_batch,
+        "compute_stats": compute_stats,
+        "echo_test": echo_test,
+        "health": health,
     }
+)
+
+_Request = TypeVar("_Request")
+_Reply = TypeVar("_Reply")
 
 
-def compute_stats(params):
-    """Compute statistics for a list of numbers."""
-    if isinstance(params, dict):
-        numbers = params.get("numbers", [])
-        options = params.get("options", {})
-    else:
-        numbers = params if isinstance(params, list) else []
-        options = {}
+class ThreadedRPCServer(ABC, Generic[_Request, _Reply]):
+    """Run one connection per thread with a single owned Unix listener."""
 
-    if not numbers:
-        return {"count": 0, "mean": 0, "min": 0, "max": 0, "sum": 0}
+    __slots__ = ("__listener", "__socket_path")
 
-    result = {
-        "count": len(numbers),
-        "mean": statistics.mean(numbers),
-        "min": min(numbers),
-        "max": max(numbers),
-        "sum": sum(numbers),
-    }
+    def __init__(self, socket_path: str) -> None:
+        """Keep the endpoint fixed across starts and stops."""
+        self.__socket_path: Final = socket_path
+        self.__listener: socket.socket | None = None
 
-    # Add optional statistics based on options
-    if options.get("compute_variance"):
-        result["variance"] = statistics.variance(numbers) if len(numbers) > 1 else 0
-    if options.get("compute_std_dev"):
-        result["std_dev"] = statistics.stdev(numbers) if len(numbers) > 1 else 0
-    if options.get("compute_median"):
-        result["median"] = statistics.median(numbers)
+    @property
+    def socket_path(self) -> str:
+        """Return the configured Unix socket path."""
+        return self.__socket_path
 
-    return result
+    @property
+    def sock(self) -> socket.socket | None:
+        """Return the active listener, if any."""
+        return self.__listener
 
+    @property
+    def running(self) -> bool:
+        """Return whether the server is accepting clients."""
+        return self.__listener is not None
 
-def echo_test(params):
-    """Echo back the request for testing."""
-    return {"echo": params, "timestamp": time.time()}
+    @property
+    @abstractmethod
+    def protocol(self) -> str:
+        """Return the protocol name used in status messages."""
 
+    def start(self) -> None:
+        """Accept connections until the listener stops."""
+        path: Final = Path(self.socket_path)
+        if path.is_socket():
+            path.unlink()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            listener.bind(self.socket_path)
+            try:
+                self.__listener = listener
+                path.chmod(0o660)
+                listener.listen(5)
+                print(f"{self.protocol} server listening on {self.socket_path}")
+                while self.__listener is listener:
+                    try:
+                        client_socket, _ = listener.accept()
+                        threading.Thread(
+                            target=self.handle_connection,
+                            args=(client_socket,),
+                            daemon=True,
+                        ).start()
+                    except Exception as accept_error:
+                        if self.running:
+                            print(f"Error accepting connection: {accept_error}")
+            finally:
+                self.stop()
 
-def health():
-    """Health check endpoint."""
-    return {"status": "healthy", "timestamp": time.time()}
+    def stop(self) -> None:
+        """Close the listener and remove the socket file."""
+        listener: Final = self.__listener
+        if listener is not None:
+            self.__listener = None
+            listener.close()
+            path: Final = Path(self.socket_path)
+            if path.is_socket():
+                path.unlink(missing_ok=True)
 
+    def handle_connection(self, conn: socket.socket) -> None:
+        """Serve sequential requests on a persistent client connection."""
+        try:
+            while request := self.read_message(conn):
+                self.send_message(conn, self.process_request(request))
+        except Exception as connection_error:
+            print(f"Error handling connection: {connection_error}")
+        finally:
+            conn.close()
 
-# Method registry for easy lookup
-METHODS = {
-    "predict": predict,
-    "process_batch": process_batch,
-    "compute_stats": compute_stats,
-    "echo_test": echo_test,
-    "health": health,
-}
+    @abstractmethod
+    def read_message(self, conn: socket.socket) -> _Request | None:
+        """Read one request, or return None at EOF."""
+
+    @abstractmethod
+    def process_request(self, request: _Request) -> _Reply:
+        """Dispatch one request and return a protocol response."""
+
+    @abstractmethod
+    def send_message(self, conn: socket.socket, message: _Reply) -> None:
+        """Encode and send one response."""
