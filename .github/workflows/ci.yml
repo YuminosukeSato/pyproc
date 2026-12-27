@@ -202,7 +202,7 @@ jobs:
         run: uv run ruff check .
 
       - name: Ruff format check
-        run: uv run ruff format --check .
+        run: uv run ruff format --check ../..
       
       - name: ty check
         run: uv run ty check .
