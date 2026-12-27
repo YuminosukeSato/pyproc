@@ -35,3 +35,21 @@ go test -race -count=1 ./bench/inference ./examples/recovery
 Investigate every missing ID. An optional server trace in a separate diagnostic run can narrow the stage of a failure. It adds I/O and changes the timing. A clean rerun alone cannot establish why the earlier response was missing. Reconciliation checks completeness. Evaluate late responses, fallback and HTTP failures separately against the comparison criteria.
 
 Use dedicated 8 and 16 vCPU hosts, retain raw results and invalid attempts, and complete the six-hour workload. Exercise [recovery](recovery.md) and rollback while requests are arriving. Record disruption time and accepted, completed, failed and unresolved IDs. A pool recreated by the application only demonstrates that recovery procedure. Retain independent review of the security boundary and an operator rehearsal as separate gates.
+
+## Verify the installed distributions
+
+Run from a checkout with the v0.8.0 commit available, Go 1.26, uv and CPython 3.12. The published rehearsal downloads the pinned 0.1.0 wheel, verifies its SHA-256 and builds a separate candidate. It tests the original JSON path for 0.1.0. MessagePack checks apply only to the candidate in this rehearsal. The 0.2.0 source rehearsal remains unchanged.
+
+```bash
+python3 -m unittest discover -s scripts -p test_check_distribution.py
+bash scripts/check-published-upgrade.sh --smoke-only
+bash scripts/check-published-upgrade.sh
+```
+
+The first script mode tests in-memory frames using installed workers. The full mode additionally tests real sockets and nine client/worker combinations across both upgrade orders. No operations are in flight between steps.
+
+Use Docker on a Linux host to verify the [example](functions.md). The build needs network access. The test container has no external network and uses a read-only filesystem with a writable temporary directory. It runs under a non-root user, compares the original Python response with the exchange value, checks direct and generated calls across restarts and compares snapshots of the application and virtual environment.
+
+```bash
+bash scripts/check-functions-offline.sh
+```
