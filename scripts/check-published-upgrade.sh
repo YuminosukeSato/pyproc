@@ -59,68 +59,8 @@ uv pip install --python "$trial/candidate/bin/python3" --no-deps "$trial/dist/"*
 for worker in published candidate; do
     uv pip check --python "$trial/$worker/bin/python3"
     "$trial/$worker/bin/pyproc-worker" --help >/dev/null
-    "$trial/$worker/bin/python3" -I -B - "$worker" <<'PY'
-from importlib.metadata import version
-from io import BytesIO
-import json
-from pathlib import Path
-import runpy
-import struct
-import sys
-import tomllib
-from typing import Final
-
-import pyproc_worker
-
-candidate: Final = tomllib.loads(Path("worker/python/pyproject.toml").read_text(encoding="utf-8"))
-expected: Final = "0.1.0" if sys.argv[1] == "published" else candidate["project"]["version"]
-if version("pyproc-worker") != expected or not Path(pyproc_worker.__file__).resolve().is_relative_to(
-    Path(sys.prefix).resolve()
-):
-    sys.exit(f"Expected installed pyproc-worker {expected}")
-
-runpy.run_path("worker/python/tests/contract_worker.py")
-request_id: Final = 2**53 + 1
-request: Final = json.dumps({"id": request_id, "method": "square", "body": 12}).encode()
-
-
-class MemoryStream:
-    """Exercise installed JSON framing without binding a socket."""
-
-    __slots__ = ("__incoming", "__outgoing")
-
-    def __init__(self, payload: bytes) -> None:
-        self.__incoming: Final = BytesIO(struct.pack(">I", len(payload)) + payload)
-        self.__outgoing: Final = BytesIO()
-
-    def recv(self, size: int) -> bytes:
-        return self.__incoming.read(size)
-
-    def sendall(self, payload: bytes) -> None:
-        self.__outgoing.write(payload)
-
-    @property
-    def response(self) -> bytes:
-        return self.__outgoing.getvalue()
-
-
-stream: Final = MemoryStream(request)
-channel: Final = pyproc_worker.FramedConnection(stream)
-worker: Final = pyproc_worker.Worker("unused")
-if sys.argv[1] == "published":
-    # Only the 0.1.0 wheel stores its current connection on the worker.
-    worker.framed_conn = channel
-    worker._handle_connection()
-else:
-    worker.handle_connection(channel)
-frame: Final = stream.response
-if len(frame) < 4 or struct.unpack(">I", frame[:4])[0] != len(frame) - 4:
-    sys.exit("Invalid response length")
-reply: Final = json.loads(frame[4:])
-if reply.get("id") != request_id or reply.get("ok") is not True or reply.get("body") != 144:
-    sys.exit("Invalid square response")
-print(f"Installed pyproc-worker {expected} passed the in-memory JSON smoke test")
-PY
+    "$trial/$worker/bin/python3" -I -B scripts/check_installed_worker.py \
+        worker/python/pyproject.toml --smoke "$worker"
 done
 if [[ ${1-} == --smoke-only ]]; then
     echo "Smoke checks only. Go integration and rollback were not exercised."

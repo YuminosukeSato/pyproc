@@ -44,22 +44,7 @@ check_pair() {
     uv pip install --python "$trial_dir/venv/bin/python3" --no-deps "$trial_dir/$worker_revision/dist/"*.whl
     uv pip check --python "$trial_dir/venv/bin/python3"
     "$trial_dir/venv/bin/pyproc-worker" --help >/dev/null
-    python3 -I - "$trial_dir/$worker_revision/pyproject.toml" <<'PY'
-from importlib.metadata import version
-from pathlib import Path
-import sys
-import tomllib
-from typing import Final
-
-import pyproc_worker
-
-expected_version: Final = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["project"]["version"]
-installed_version: Final = version("pyproc-worker")
-module_path: Final = Path(pyproc_worker.__file__).resolve()
-if installed_version != expected_version or not module_path.is_relative_to(Path(sys.prefix).resolve()):
-    sys.exit(f"Expected installed worker {expected_version}, found {installed_version} at {module_path}")
-print(f"pyproc-worker {installed_version}, msgspec {version('msgspec')}")
-PY
+    python3 -I -B scripts/check_installed_worker.py "$trial_dir/$worker_revision/pyproject.toml"
     local go_dir="$repo_root"
     if [[ $go_revision == v0.8.0 ]]; then
         go_dir="$baseline_go_dir"

@@ -30,18 +30,7 @@ jobs:
           set -euo pipefail
           git merge-base --is-ancestor HEAD origin/main
           if [[ "$GITHUB_REF_NAME" != *-* ]]; then
-            python3 - <<'PY'
-          import os
-          import re
-          import tomllib
-          from pathlib import Path
-
-          tag = os.environ["GITHUB_REF_NAME"]
-          worker = tomllib.loads(Path("worker/python/pyproject.toml").read_text())["project"]["version"]
-          cli = re.search(r'^const version = "([^"]+)"$', Path("cmd/pyproc/main.go").read_text(), re.M)
-          if not cli or tag != "v" + cli[1] or tag != "v" + worker:
-              raise SystemExit(f"Inconsistent stable tag {tag}, CLI or worker {worker}")
-          PY
+            python3 scripts/check_release_version.py
           fi
 
       - name: Install syft
