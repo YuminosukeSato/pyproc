@@ -138,7 +138,7 @@ func describe[I, O, WireIn, WireOut any](name, version string) (descriptor, erro
 		return spec, fmt.Errorf("output schema: %w", err)
 	}
 	spec = descriptor{Name: name, Input: in, Output: out}
-	data, err := json.Marshal([]any{manifestVersion, spec, typeName[I](), typeName[O](), typeName[WireIn](), typeName[WireOut](), version})
+	data, err := json.Marshal([]any{manifestVersion, spec, applicationLayout(reflect.TypeFor[I]()), applicationLayout(reflect.TypeFor[O]()), typeName[WireIn](), typeName[WireOut](), version})
 	if err != nil {
 		return descriptor{}, fmt.Errorf("identify contract: %w", err)
 	}
