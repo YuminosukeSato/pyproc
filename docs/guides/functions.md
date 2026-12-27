@@ -11,10 +11,12 @@ uv sync --project worker/python --python 3.12 --locked --no-dev
 export PATH="$PWD/worker/python/.venv/bin:$PATH"
 go test -race -count=1 ./pkg/functions ./pkg/pyproctest ./examples/functions
 go generate ./examples/functions
-git diff --exit-code -- examples/functions/count_gen.go
+git diff --exit-code -- examples/functions/count_gen.go examples/functions/price_gen.go
 ```
 
 The tests create their own application in a temporary directory. The [comparison tests](../../examples/functions/count_test.go) check Python's result before conversion, compare both Go paths after conversion, and count executions on failure. The generator leaves the hand-written converters in place.
+
+The [price example](../../examples/functions/price.go) uses an existing [package with a relative import](../../examples/functions/testdata/shop/pricing.py). With price 1000.0, omitting the discount uses Python's default and returns 900.0. Explicit 0.0 returns 1000.0 and explicit 0.2 returns 800.0. The [test](../../examples/functions/price_test.go) checks all three against Python alone, the direct Go binding and the generated wrapper.
 
 ## Register and call
 

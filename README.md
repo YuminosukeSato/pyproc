@@ -10,7 +10,7 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![CI](https://github.com/YuminosukeSato/pyproc/actions/workflows/ci.yml/badge.svg)](https://github.com/YuminosukeSato/pyproc/actions/workflows/ci.yml)
 
-[Vision and roadmap](docs/roadmap.md) · [Compatibility](docs/compatibility/support-matrix.md) · [Evaluate 1.0.0 and rehearse rollback](docs/compatibility/upgrade.md)
+[Vision and roadmap](docs/roadmap.md) · [Preview calling unmodified Python functions](docs/guides/functions.md) · [Compatibility](docs/compatibility/support-matrix.md) · [Evaluate 1.0.0 and rehearse rollback](docs/compatibility/upgrade.md)
 
 ## 🎯 Purpose & Problem Solved
 

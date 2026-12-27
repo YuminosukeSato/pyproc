@@ -149,4 +149,5 @@ func TestOfflineProject(t *testing.T) {
 		t.Fatal("missing isolated Python or runtime")
 	}
 	checkCounts(t, opts)
+	checkPrice(t, opts)
 }

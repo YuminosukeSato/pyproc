@@ -1,4 +1,4 @@
-// Command gen regenerates the checked count function.
+// Command gen regenerates the checked application functions.
 package main
 
 import (
@@ -11,12 +11,16 @@ import (
 )
 
 func main() {
+	write("count_gen.go", functions.Wrapper{Package: "counts", Name: "Count", Binding: "CountBinding", Input: "int64", Output: "int64"}, counts.CountBinding)
+	write("price_gen.go", functions.Wrapper{Package: "counts", Name: "CalculatePrice", Binding: "PriceBinding", Input: "PriceInput", Output: "float64"}, counts.PriceBinding)
+}
+
+func write[I, O any](file string, w functions.Wrapper, f *functions.Function[I, O]) {
 	var dst bytes.Buffer
-	w := functions.Wrapper{Package: "counts", Name: "Count", Binding: "CountBinding", Input: "int64", Output: "int64"}
-	if err := functions.Generate(&dst, w, counts.CountBinding); err != nil {
+	if err := functions.Generate(&dst, w, f); err != nil {
 		log.Fatal(err)
 	}
-	if err := os.WriteFile("count_gen.go", dst.Bytes(), 0644); err != nil {
+	if err := os.WriteFile(file, dst.Bytes(), 0644); err != nil {
 		log.Fatal(err)
 	}
 }

@@ -10,6 +10,7 @@ trap 'rm -rf -- "$trial"' EXIT
 mkdir -p "$trial/src/pyproc_worker"
 cp worker/python/{pyproject.toml,uv.lock,README.md,LICENSE,MANIFEST.in} "$trial/src/"
 cp worker/python/pyproc_worker/*.py "$trial/src/pyproc_worker/"
+cp -R examples/functions/testdata/shop "$trial/shop"
 CGO_ENABLED=0 GOOS=linux go test -c -o "$trial/functions.test" ./examples/functions
 
 docker build --iidfile "$trial/image-id" -f - "$trial" <<'DOCKERFILE'
@@ -23,7 +24,11 @@ RUN uv sync --locked --no-dev --no-install-project && \
 
 FROM python:3.12-slim
 WORKDIR /app
-RUN python -m venv --without-pip /venv && printf 'def echo(value): return value\n' > counts.py
+COPY shop/ shop/
+# This fixture models an existing application with its own venv-only dependency.
+RUN python -m venv --without-pip /venv && \
+    printf 'def as_count(value): return str(int(value))\n' > /venv/lib/python3.12/site-packages/business_rules.py && \
+    printf 'from business_rules import as_count\n\ndef echo(value): return as_count(value)\n' > counts.py
 COPY --from=build /build/.venv/lib/python3.12/site-packages/ /runtime/
 COPY --chmod=755 functions.test /functions.test
 ENV PYPROC_TEST_ROOT=/app PYPROC_TEST_PYTHON=/venv/bin/python PYPROC_TEST_RUNTIME=/runtime HOME=/tmp
