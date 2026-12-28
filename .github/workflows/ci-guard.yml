@@ -1,0 +1,46 @@
+name: CI Guard
+
+on:
+  # pull_request would run the PR's own copy of this file, so a PR could disable the check
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+
+permissions:
+  pull-requests: read
+
+concurrency:
+  group: ci-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  ci-guard:
+    name: ci-guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Never check out PR code here: this event runs with the base repository's trust
+      - name: Require owner approval for CI changes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          CHANGED: ${{ github.event.pull_request.changed_files }}
+          # Only the labeling event counts, so a later push needs a new approval
+          APPROVED: ${{ github.event.action == 'labeled' && github.event.label.name == 'ci-change-approved' && github.event.sender.login == github.repository_owner }}
+        run: |
+          if [ "$APPROVED" = "true" ]; then
+            echo "CI change approved by the repository owner"
+            exit 0
+          fi
+          # The files API returns at most 3000 entries
+          if [ "$CHANGED" -gt 3000 ]; then
+            echo "::error::Too many changed files to verify"
+            exit 1
+          fi
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')
+          if grep '^\.github/' <<<"$files"; then
+            echo "::error::CI files changed. The owner must add the ci-change-approved label (remove and re-add it after a push)."
+            exit 1
+          fi
