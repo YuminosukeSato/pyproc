@@ -27,7 +27,7 @@ pyproc provides process isolation and bypasses the GIL with multiple workers.
 ### Why not use gRPC/REST microservices?
 
 For same-host communication, microservices add unnecessary overhead:
-- Network latency (~1-5ms vs ~45μs with pyproc)
+- An additional network hop
 - Service discovery complexity
 - More infrastructure (load balancers, service mesh)
 
@@ -47,21 +47,15 @@ No. pyproc requires Unix Domain Sockets, which are not fully supported on Window
 
 ### What's the latency overhead?
 
-- p50: ~45μs
-- p95: ~89μs
-- p99: ~125μs
-
-This includes socket communication, JSON serialization, and Python execution.
+Measure the end-to-end latency of your function and its queue time. [Benchmark goals](../roadmap.md) distinguish IPC from inference.
 
 ### How many workers should I use?
 
-Start with **2-8 workers per CPU core**. Profile your workload to find the optimal number.
+Start with one worker, then increase the count within your CPU and memory limits. Watch native-library threads and the memory footprint of each model.
 
 ### Can I use pyproc for high-throughput scenarios?
 
-Yes! pyproc handles **200,000+ req/s** with 8 workers in parallel benchmarks. See [Performance Tuning](../guides/performance-tuning.md).
-
----
+Use the [performance guide](../guides/performance-tuning.md) and check the proportion of requests that return correct results before the deadline.
 
 ## Python Integration
 
@@ -91,7 +85,7 @@ Yes! Use same-pod deployments with shared volumes for Unix Domain Sockets. See [
 
 ### How do I handle worker crashes?
 
-pyproc automatically restarts crashed workers with exponential backoff. See [Architecture](../reference/architecture.md).
+The pool detects unhealthy workers. See [Failure behavior](../reference/failure-behavior.md) for the recovery procedure.
 
 ---
 

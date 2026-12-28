@@ -68,6 +68,8 @@ Current versions:
 | Go (pyproc) | v0.8.0 | Development is ahead |
 | Python (pyproc-worker) | v0.2.0 | Will align with Go once stable |
 
+The v0.9.0 milestone snapshots the default Go declarations and configuration tags. Contributors should review changes to `pkg/pyproc/testdata/public-api.txt` alongside the [contract tests](https://github.com/YuminosukeSato/pyproc). A matching snapshot alone cannot prove behavioral compatibility.
+
 Go development proceeds ahead of the Python worker. The Python worker version will be aligned once the API stabilizes.
 At v1.0.0, the major versions of Go and Python will be synchronized.
 

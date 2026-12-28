@@ -16,6 +16,10 @@ See [GitHub Releases](https://github.com/YuminosukeSato/pyproc/releases) for the
 
 ## Version History
 
+### v0.9.0 milestone
+
+Review the public Go API snapshot, cross-language contracts and corrected latency measurements. The reference worker remains 0.2.0. Check [GitHub Releases](https://github.com/YuminosukeSato/pyproc/releases) for tag availability.
+
 ### v0.8.0
 
 Security release, together with pyproc-worker 0.2.0. Requires Go 1.26. See the
@@ -50,4 +54,4 @@ Security release, together with pyproc-worker 0.2.0. Requires Go 1.26. See the
 
 ## Upcoming
 
-See [Roadmap](https://github.com/YuminosukeSato/pyproc/issues) for planned features.
+See the [vision and roadmap](../roadmap.md) for release goals and evaluation criteria.

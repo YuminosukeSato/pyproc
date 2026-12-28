@@ -40,22 +40,16 @@ Traditional solutions all have major drawbacks:
 
 pyproc lets you call Python functions from Go as if they were local functions:
 
-### :zap: **Zero Network Overhead**
-Uses Unix Domain Sockets for IPC — no TCP stack, no serialization overhead
+### Local communication
+Go and Python exchange framed messages over Unix domain sockets. Serialization and local IPC both have a cost.
 
 ### :shield: **Process Isolation**
-Python crashes don't affect your Go service — clean fault boundaries
+A failed Python process can interrupt calls and reduce pool capacity. Plan for [worker failures](reference/failure-behavior.md).
 
-### :rocket: **True Parallelism**
-Multiple Python processes bypass the GIL — scale with CPU cores
+### Concurrency and deployment
+Go handlers can share a pool of Python processes on the same host or Pod. Each worker can reuse an already loaded model. Ship the Python runtime and dependencies with your application.
 
-### :package: **Simple Deployment**
-Just your Go binary + Python scripts — no service mesh, no orchestration
-
-### :bar_chart: **High Performance**
-- **45μs** p50 latency
-- **200,000+** req/s with 8 workers
-- **Process pooling** for connection reuse
+[Read the vision and roadmap](roadmap.md){ .md-button }
 
 ---
 
@@ -135,7 +129,7 @@ That's it! No CGO, no microservices, no network complexity.
 
 - Integrating existing Python ML models (PyTorch, TensorFlow, scikit-learn) into Go services
 - Processing data with Python libraries (pandas, numpy) from Go applications
-- Handling 1-5k RPS with JSON payloads under 100KB
+- Reusing a Python model across concurrent API requests
 - Deploying on the same host/pod without network complexity
 - Migrating gradually from Python microservices to Go
 
@@ -156,7 +150,7 @@ That's it! No CGO, no microservices, no network complexity.
 - **Faster**: No GIL contention with multiple processes
 
 ### vs REST/gRPC Microservices
-- **Lower Latency**: ~45μs vs ~1-5ms network overhead
+- **Local calls**: No cross-host connection
 - **Simpler Deployment**: No service discovery, load balancers
 - **Fewer Dependencies**: No Kubernetes networking, service mesh
 
@@ -170,7 +164,7 @@ That's it! No CGO, no microservices, no network complexity.
 ## Key Features
 
 - **:lock: Type-Safe API**: Compile-time type checking with Go generics
-- **:arrows_counterclockwise: Auto-Restart**: Workers restart on crashes with exponential backoff
+- **Failure detection**: The application can monitor healthy worker counts and recreate the pool.
 - **:heartbeat: Health Checks**: Built-in monitoring and diagnostics
 - **:recycle: Connection Pooling**: Reuse connections for high throughput
 - **:mag: Observability**: Structured logging, metrics, tracing support
@@ -184,30 +178,16 @@ That's it! No CGO, no microservices, no network complexity.
 |-----------|-------------|
 | **Operating System** | Linux, macOS (Unix Domain Sockets required) |
 | **Go Version** | 1.26+ |
-| **Python Version** | 3.9+ (3.12 recommended) |
+| **Python Version** | 3.9–3.12 for worker 0.2.0 |
 | **Architecture** | amd64, arm64 |
 
 ---
 
 ## Benchmarks
 
-Performance on M1 MacBook Pro (8 workers):
+Measure the latency of a small worker call separately from end-to-end inference. A full model may have a different bottleneck. Compare throughput and memory across worker counts using the same input and CPU budget.
 
-```
-BenchmarkPool/workers=1      235μs/op     4,255 req/s
-BenchmarkPool/workers=2      124μs/op     8,065 req/s
-BenchmarkPool/workers=4       68μs/op    14,706 req/s
-BenchmarkPool/workers=8       45μs/op    22,222 req/s
-
-BenchmarkPoolParallel/workers=8    5μs/op    200,000 req/s
-```
-
-**Latency Distribution** (8 workers):
-- p50: 45μs
-- p95: 89μs
-- p99: 125μs
-
-See [Performance Tuning Guide](guides/performance-tuning.md) for optimization techniques.
+[Performance tuning](guides/performance-tuning.md) · [Release criteria](roadmap.md#release-roadmap)
 
 ---
 

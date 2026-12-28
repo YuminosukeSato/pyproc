@@ -26,10 +26,10 @@ Go 1.26 is the current minimum version specified in go.mod. The security fixes i
 | 3.10 | Supported | |
 | 3.9 | Supported | Minimum supported version |
 | 3.8 and earlier | Unsupported | EOL |
-| 3.13 and later | Untested | pyproject.toml: `>=3.9,<3.13` |
+| 3.13–3.15 | Experimental source probes | Outside the installable range for 0.2.0 |
 
 The `requires-python` field in pyproc-worker is defined as `>=3.9,<3.13`.
-Python 3.13 support will be added after validation is complete.
+The source probes bypass package installation. Support requires installation and dependency checks as well.
 
 ## OS / Architecture
 
@@ -77,6 +77,14 @@ The following combinations are validated in CI.
 
 - OS: ubuntu-latest
 - Runs in Go + Python (uv) environment
-- Gates on p50 < 100us, p99 < 500us
+- Advisory latency targets for a small call are p50 below 100 µs and p99 below 500 µs. Invalid measurements fail the benchmark job.
 
-Multi-version CI matrix (supported Go releases, Python 3.9-3.12) will be set up before v1.0.
+### Go and Python contracts
+
+The compatibility workflow installs the locked worker on CPython 3.9 through 3.12 and exercises Python tests and the Go integration suite with the race detector. It also probes newer interpreters from source. Probe results are informational.
+
+From a checkout with Python 3.12 available, run the public contract tests locally.
+
+```bash
+uv run --project worker/python --python 3.12 --locked go test -race -count=1 ./integration
+```

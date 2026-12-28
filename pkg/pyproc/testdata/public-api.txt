@@ -1,0 +1,546 @@
+const (
+	CodecJSON CodecType = "json"
+
+	CodecMessagePack CodecType = "msgpack"
+
+	CodecProtobuf CodecType = "protobuf"
+)
+
+const (
+	ExternalWorkerStopped ExternalWorkerState = iota
+
+	ExternalWorkerRunning
+)
+
+const (
+	TimeoutKindContext   TimeoutKind = "Context"
+	TimeoutKindPerCall   TimeoutKind = "PerCall"
+	TimeoutKindTransport TimeoutKind = "Transport"
+)
+
+const (
+	WorkerStateStopped WorkerState = iota
+
+	WorkerStateStarting
+
+	WorkerStateRunning
+
+	WorkerStateStopping
+)
+
+func (c *JSONCodec) Marshal(v interface{}) ([]byte, error)
+
+func (c *JSONCodec) Name() string
+
+func (c *JSONCodec) Unmarshal(data []byte, v interface{}) error
+
+func (c *MessagePackCodec) Marshal(v interface{}) ([]byte, error)
+
+func (c *MessagePackCodec) Name() string
+
+func (c *MessagePackCodec) Unmarshal(data []byte, v interface{}) error
+
+func (c *SecureConn) IsAuthenticated() bool
+
+func (e *TimeoutError) Error() string
+
+func (e *TimeoutError) Unwrap() error
+
+func (h *HMACAuth) AuthenticateClient(conn net.Conn) error
+
+func (h *HMACAuth) AuthenticateServer(conn net.Conn) error
+
+func (l *HMACListener) Accept() (net.Conn, error)
+
+func (l *HMACListener) Close() error
+
+func (l *Logger) DebugContext(ctx context.Context, msg string, args ...any)
+
+func (l *Logger) ErrorContext(ctx context.Context, msg string, args ...any)
+
+func (l *Logger) InfoContext(ctx context.Context, msg string, args ...any)
+
+func (l *Logger) WarnContext(ctx context.Context, msg string, args ...any)
+
+func (l *Logger) WithMethod(method string) *Logger
+
+func (l *Logger) WithRequestID(requestID uint64) *Logger
+
+func (l *Logger) WithWorker(workerID string) *Logger
+
+func (l *SecureListener) Accept() (net.Conn, error)
+
+func (m *PoolMetrics) GetLatencyPercentile(percentile float64) time.Duration
+
+func (m *PoolMetrics) GetMetricsSnapshot() MetricsSnapshot
+
+func (m *PoolMetrics) RecordLatency(latency time.Duration)
+
+func (p *Pool) Call(ctx context.Context, method string, input interface{}, output interface{}) error
+
+func (p *Pool) Health() HealthStatus
+
+func (p *Pool) Shutdown(_ context.Context) error
+
+func (p *Pool) Start(ctx context.Context) error
+
+func (p *Pool) WithTracer(tracer trace.Tracer) *Pool
+
+func (p *PoolWithMetrics) Call(ctx context.Context, method string, input interface{}, output interface{}) error
+
+func (p *PoolWithMetrics) GetMetrics() MetricsSnapshot
+
+func (p *PoolWithMetrics) ResetMetrics()
+
+func (p *PoolWithTransport) Call(ctx context.Context, method string, input interface{}, output interface{}) error
+
+func (p *PoolWithTransport) Health() HealthStatus
+
+func (p *PoolWithTransport) Shutdown(_ context.Context) error
+
+func (p *PoolWithTransport) Start(ctx context.Context) error
+
+func (p *TransportPool) Call(ctx context.Context, req *protocol.Request) (*protocol.Response, error)
+
+func (p *TransportPool) Close() error
+
+func (p *TransportPool) Health() (healthy, total int)
+
+func (sm *SocketManager) CleanupAllSockets() error
+
+func (sm *SocketManager) CleanupSocket(socketPath string) error
+
+func (sm *SocketManager) EnsureSocketDir() error
+
+func (sm *SocketManager) GenerateSocketPath(workerID string) string
+
+func (sm *SocketManager) SetSocketPermissions(socketPath string) error
+
+func (t *MultiplexedTransport) Call(ctx context.Context, req *protocol.Request) (*protocol.Response, error)
+
+func (t *MultiplexedTransport) Close() error
+
+func (t *MultiplexedTransport) IsHealthy() bool
+
+func (t *UDSTransport) Call(ctx context.Context, req *protocol.Request) (*protocol.Response, error)
+
+func (t *UDSTransport) Close() error
+
+func (t *UDSTransport) IsHealthy() bool
+
+func (tc *TypedWorkerClient[TIn, TOut]) BatchCall(ctx context.Context, inputs []TIn) ([]TOut, []error)
+
+func (tc *TypedWorkerClient[TIn, TOut]) Call(ctx context.Context, input TIn) (TOut, error)
+
+func (tp *TypedPool[TIn, TOut]) Call(ctx context.Context, method string, input TIn) (TOut, error)
+
+func (tp *TypedPool[TIn, TOut]) Health() HealthStatus
+
+func (tp *TypedPool[TIn, TOut]) Shutdown(ctx context.Context) error
+
+func (tp *TypedPool[TIn, TOut]) Start(ctx context.Context) error
+
+func (w *ExternalWorker) GetSocketPath() string
+
+func (w *ExternalWorker) IsHealthy(_ context.Context) bool
+
+func (w *ExternalWorker) Start(ctx context.Context) error
+
+func (w *ExternalWorker) Stop() error
+
+func (w *Worker) GetID() string
+
+func (w *Worker) GetPID() int
+
+func (w *Worker) GetSocketPath() string
+
+func (w *Worker) GetState() WorkerState
+
+func (w *Worker) IsHealthy(_ context.Context) bool
+
+func (w *Worker) IsRunning() bool
+
+func (w *Worker) Restart(ctx context.Context) error
+
+func (w *Worker) Start(ctx context.Context) error
+
+func (w *Worker) Stop() error
+
+func CallTypedWithTransport[TIn any, TOut any](ctx context.Context, pool *PoolWithTransport, method string, input TIn) (TOut, error)
+
+func CallTyped[TIn any, TOut any](ctx context.Context, pool *Pool, method string, input TIn) (TOut, error)
+
+func ConnectToWorker(socketPath string, timeout time.Duration) (net.Conn, error)
+
+func DefaultSocketSecurityConfig() SocketSecurityConfig
+
+func DialSecure(network, address string, secret []byte) (*SecureConn, error)
+
+func GenerateSecret() ([]byte, error)
+
+func GetJSONCodecType() string
+
+func GetTraceID(ctx context.Context) (uint64, bool)
+
+func LivenessHandler(_ *Pool) http.Handler
+
+func LoadConfig(configPath string) (*Config, error)
+
+func MetricsHandler(pool *PoolWithMetrics) http.Handler
+
+func NewCodec(codecType CodecType) (Codec, error)
+
+func NewExternalWorker(socketPath string, connectTimeout time.Duration) *ExternalWorker
+
+func NewExternalWorkerWithOptions(opts ExternalWorkerOptions) *ExternalWorker
+
+func NewGRPCTransport(_ TransportConfig, _ *Logger) (Transport, error)
+
+func NewHMACAuth(secret []byte) *HMACAuth
+
+func NewHMACListener(listener net.Listener, secret []byte) *HMACListener
+
+func NewLogger(cfg LoggingConfig) *Logger
+
+func NewMultiplexedTransport(config TransportConfig, logger *Logger) (*MultiplexedTransport, error)
+
+func NewPool(opts PoolOptions, logger *Logger) (*Pool, error)
+
+func NewPoolMetrics() *PoolMetrics
+
+func NewPoolWithMetrics(opts PoolOptions, logger *Logger) (*PoolWithMetrics, error)
+
+func NewPoolWithTransport(opts PoolOptions, logger *Logger) (*PoolWithTransport, error)
+
+func NewSecureListener(socketPath string, config SocketSecurityConfig) (*SecureListener, error)
+
+func NewSocketManager(cfg SocketConfig) *SocketManager
+
+func NewTransport(config TransportConfig, logger *Logger) (Transport, error)
+
+func NewTransportPool(configs []TransportConfig, logger *Logger) (*TransportPool, error)
+
+func NewTypedPool[TIn any, TOut any](pool *Pool) *TypedPool[TIn, TOut]
+
+func NewTypedWorkerClient[TIn any, TOut any](pool *Pool, method string) *TypedWorkerClient[TIn, TOut]
+
+func NewUDSTransport(config TransportConfig, logger *Logger) (*UDSTransport, error)
+
+func NewWorker(cfg WorkerConfig, logger *Logger) *Worker
+
+func ReadinessHandler(pool *Pool) http.Handler
+
+func SecretFromHex(hexStr string) ([]byte, error)
+
+func SecretFromString(s string) []byte
+
+func SecureSocketPath(config SocketSecurityConfig, socketName string) (string, error)
+
+func SetSocketPermissions(socketPath string, perms os.FileMode) error
+
+func StartupHandler(pool *Pool) http.Handler
+
+func VerifyPeerCredentials(conn net.Conn, config SocketSecurityConfig) error
+
+func WithTraceID(ctx context.Context) context.Context
+
+type BatchRequest struct {
+	Items []map[string]interface{} `json:"items"`
+}
+
+type BatchResponse struct {
+	Results []map[string]interface{} `json:"results"`
+	Count   int                      `json:"count"`
+}
+
+type Codec interface {
+	Marshal(v interface{}) ([]byte, error)
+
+	Unmarshal(data []byte, v interface{}) error
+
+	Name() string
+}
+
+type CodecType string
+
+type Config struct {
+	Pool     PoolConfig     `mapstructure:"pool"`
+	Python   PythonConfig   `mapstructure:"python"`
+	Socket   SocketConfig   `mapstructure:"socket"`
+	Protocol ProtocolConfig `mapstructure:"protocol"`
+	Logging  LoggingConfig  `mapstructure:"logging"`
+	Metrics  MetricsConfig  `mapstructure:"metrics"`
+}
+
+type ExternalWorker struct {
+	// contains filtered or unexported fields
+}
+
+type ExternalWorkerOptions struct {
+	SocketPath string
+
+	ConnectTimeout time.Duration
+
+	MaxRetries int
+
+	RetryInterval time.Duration
+}
+
+type ExternalWorkerState int32
+
+type HMACAuth struct {
+	// contains filtered or unexported fields
+}
+
+type HMACListener struct {
+	net.Listener
+	// contains filtered or unexported fields
+}
+
+type HealthStatus struct {
+	TotalWorkers   int
+	HealthyWorkers int
+	LastCheck      time.Time
+}
+
+type JSONCodec struct{}
+
+type Logger struct {
+	*slog.Logger
+	// contains filtered or unexported fields
+}
+
+type LoggingConfig struct {
+	Level        string `mapstructure:"level"`
+	Format       string `mapstructure:"format"`
+	TraceEnabled bool   `mapstructure:"trace_enabled"`
+}
+
+type MessagePackCodec struct{}
+
+type MetricsConfig struct {
+	Enabled  bool   `mapstructure:"enabled"`
+	Endpoint string `mapstructure:"endpoint"`
+	Path     string `mapstructure:"path"`
+}
+
+type MetricsSnapshot struct {
+	ConnectionsCreated   uint64
+	ConnectionsDestroyed uint64
+	ConnectionsActive    int32
+	ConnectionsIdle      int32
+
+	RequestsTotal     uint64
+	RequestsSucceeded uint64
+	RequestsFailed    uint64
+	RequestsTimeout   uint64
+
+	WorkerRestarts uint64
+	WorkerFailures uint64
+
+	PoolUtilization float64
+	QueueDepth      int32
+	LatencyP50      time.Duration
+	LatencyP95      time.Duration
+	LatencyP99      time.Duration
+
+	Timestamp time.Time
+}
+
+type MultiplexedTransport struct {
+	// contains filtered or unexported fields
+}
+
+type PeerCredentials struct {
+	UID uint32
+	GID uint32
+	PID int32
+}
+
+type Pool struct {
+	// contains filtered or unexported fields
+}
+
+type PoolConfig struct {
+	Workers              int           `mapstructure:"workers"`
+	MaxInFlight          int           `mapstructure:"max_in_flight"`
+	MaxInFlightPerWorker int           `mapstructure:"max_in_flight_per_worker"`
+	StartTimeout         time.Duration `mapstructure:"start_timeout"`
+	HealthInterval       time.Duration `mapstructure:"health_interval"`
+	Restart              RestartConfig `mapstructure:"restart"`
+}
+
+type PoolMetrics struct {
+	ConnectionsCreated   atomic.Uint64
+	ConnectionsDestroyed atomic.Uint64
+	ConnectionsActive    atomic.Int32
+	ConnectionsIdle      atomic.Int32
+
+	RequestsTotal     atomic.Uint64
+	RequestsSucceeded atomic.Uint64
+	RequestsFailed    atomic.Uint64
+	RequestsTimeout   atomic.Uint64
+
+	WorkerRestarts atomic.Uint64
+	WorkerFailures atomic.Uint64
+
+	PoolUtilization atomic.Uint64
+	QueueDepth      atomic.Int32
+	// contains filtered or unexported fields
+}
+
+type PoolOptions struct {
+	Config       PoolConfig
+	WorkerConfig WorkerConfig
+
+	ExternalMode        bool
+	ExternalSocketPaths []string
+
+	ExternalMaxRetries int
+
+	ExternalRetryInterval time.Duration
+}
+
+type PoolWithMetrics struct {
+	*Pool
+	// contains filtered or unexported fields
+}
+
+type PoolWithTransport struct {
+	// contains filtered or unexported fields
+}
+
+type PredictRequest struct {
+	Value float64 `json:"value"`
+}
+
+type PredictResponse struct {
+	Result float64 `json:"result"`
+}
+
+type ProtocolConfig struct {
+	MaxFrameSize      int           `mapstructure:"max_frame_size"`
+	RequestTimeout    time.Duration `mapstructure:"request_timeout"`
+	ConnectionTimeout time.Duration `mapstructure:"connection_timeout"`
+}
+
+type PythonConfig struct {
+	Executable   string            `mapstructure:"executable"`
+	WorkerScript string            `mapstructure:"worker_script"`
+	Env          map[string]string `mapstructure:"env"`
+}
+
+type RestartConfig struct {
+	MaxAttempts    int           `mapstructure:"max_attempts"`
+	InitialBackoff time.Duration `mapstructure:"initial_backoff"`
+	MaxBackoff     time.Duration `mapstructure:"max_backoff"`
+	Multiplier     float64       `mapstructure:"multiplier"`
+}
+
+type SecureConn struct {
+	net.Conn
+	// contains filtered or unexported fields
+}
+
+type SecureListener struct {
+	net.Listener
+	// contains filtered or unexported fields
+}
+
+type SocketConfig struct {
+	Dir         string `mapstructure:"dir"`
+	Prefix      string `mapstructure:"prefix"`
+	Permissions uint32 `mapstructure:"permissions"`
+}
+
+type SocketManager struct {
+	// contains filtered or unexported fields
+}
+
+type SocketSecurityConfig struct {
+	SocketDir string
+
+	SocketPerms os.FileMode
+
+	DirPerms os.FileMode
+
+	AllowedUIDs []uint32
+
+	AllowedGIDs []uint32
+
+	RequireSameUser bool
+}
+
+type StatsRequest struct {
+	Numbers []float64 `json:"numbers"`
+}
+
+type StatsResponse struct {
+	Mean   float64 `json:"mean"`
+	Median float64 `json:"median"`
+	StdDev float64 `json:"std_dev"`
+	Min    float64 `json:"min"`
+	Max    float64 `json:"max"`
+}
+
+type TimeoutError struct {
+	Kind    TimeoutKind
+	Timeout time.Duration
+	Cause   error
+}
+
+type TimeoutKind string
+
+type TransformRequest struct {
+	Text string `json:"text"`
+}
+
+type TransformResponse struct {
+	TransformedText string `json:"transformed_text"`
+	WordCount       int    `json:"word_count"`
+}
+
+type Transport interface {
+	Call(ctx context.Context, req *protocol.Request) (*protocol.Response, error)
+
+	Close() error
+
+	IsHealthy() bool
+}
+
+type TransportConfig struct {
+	Type    string
+	Address string
+	Options map[string]interface{}
+}
+
+type TransportPool struct {
+	// contains filtered or unexported fields
+}
+
+type TypedPool[TIn any, TOut any] struct {
+	// contains filtered or unexported fields
+}
+
+type TypedWorkerClient[TIn any, TOut any] struct {
+	// contains filtered or unexported fields
+}
+
+type UDSTransport struct {
+	// contains filtered or unexported fields
+}
+
+type Worker struct {
+	// contains filtered or unexported fields
+}
+
+type WorkerConfig struct {
+	ID           string
+	SocketPath   string
+	PythonExec   string
+	WorkerScript string
+	Env          map[string]string
+	StartTimeout time.Duration
+}
+
+type WorkerState int32

@@ -13,7 +13,7 @@ Comprehensive installation guide for pyproc in various environments.
 | Requirement | Minimum Version | Recommended |
 |-------------|----------------|-------------|
 | **Go** | 1.26 | Latest stable |
-| **Python** | 3.9 | 3.12 |
+| **Python** | 3.9 (through 3.12) | 3.12 |
 | **OS** | Linux/macOS | Linux (production) |
 
 ---
@@ -49,6 +49,9 @@ go list -m github.com/YuminosukeSato/pyproc
 ---
 
 ## Python Installation
+
+!!! note "Choosing a worker version"
+    The index may contain an older worker. For the exact 0.2.0 source, use the [pinned installation in Quick Start](quick-start.md#python-side). Python 3.13 and later are outside this package's installation range.
 
 ### Option 1: pip (Simple)
 

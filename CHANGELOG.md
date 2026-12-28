@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - Release candidate
+
+The Go CLI and module target v0.9.0. Use the 0.2.0 worker source from
+the v0.8.0 tag if the package index still serves an older version.
+
+### Added
+
+- Snapshot the public Go declarations and configuration tags for compatibility review.
+- Test real Go and Python calls, ordered batches, deadline handling, errors and framed codec round trips.
+- Describe deployment trade-offs and proposed inference and recovery trials in the [roadmap](docs/roadmap.md).
+
+### Fixed
+
+- Verify benchmark responses and compute percentiles from ordered samples.
+  Discard historical latency comparisons that used unsorted samples.
+- Clarify worker installation constraints and application-managed recovery.
+
 ## [0.8.0] - 2026-12-24
 
 Released together with pyproc-worker 0.2.0. Update both sides.

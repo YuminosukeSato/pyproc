@@ -1,0 +1,59 @@
+name: Compatibility
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    name: ${{ matrix.probe && 'Source probe' || 'Supported' }} (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: ${{ matrix.probe }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { python: '3.9', probe: false }
+          - { python: '3.10', probe: false }
+          - { python: '3.11', probe: false }
+          - { python: '3.12', probe: false }
+          - { python: '3.13', probe: true }
+          - { python: '3.14', probe: true }
+          - { python: '3.15', probe: true }
+    env:
+      PYTHON_VERSION: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+
+      - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4.2.0
+        with:
+          version: '0.13.9'
+
+      - name: Test installed worker on supported Python
+        if: ${{ !matrix.probe }}
+        run: |
+          uv sync --project worker/python --python "$PYTHON_VERSION" --locked --no-editable --extra dev --extra telemetry
+          export PATH="$GITHUB_WORKSPACE/worker/python/.venv/bin:$PATH"
+          python3 -m pytest -q --import-mode=importlib worker/python/tests
+          go test -race -count=1 -timeout 2m ./integration
+
+      # These versions are outside requires-python. Probe source compatibility
+      # separately without changing package metadata or the locked environment.
+      - name: Probe worker source on unsupported Python
+        if: matrix.probe
+        run: |
+          export PYTHONPATH="$GITHUB_WORKSPACE/worker/python"
+          uv run --isolated --no-project --python "$PYTHON_VERSION" --with 'msgspec>=0.19.0' \
+            go test -race -count=1 -timeout 2m ./integration
