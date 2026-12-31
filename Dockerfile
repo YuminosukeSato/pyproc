@@ -12,7 +12,7 @@ COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /app/server ./cmd/pyproc
 
 # Stage 2: Runtime with Python + Go binary
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 # Install uv for Python package management
 COPY --from=ghcr.io/astral-sh/uv:0.11.32 /uv /usr/local/bin/uv
